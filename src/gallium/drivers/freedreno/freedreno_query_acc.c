@@ -189,13 +189,21 @@ fd_acc_get_query_result_resource(struct fd_context *ctx, struct fd_query *q,
 {
    struct fd_acc_query *aq = fd_acc_query(q);
    const struct fd_acc_sample_provider *p = aq->provider;
-   struct fd_batch *batch = fd_context_batch(ctx);
+   struct fd_batch *batch = NULL;
 
    assert(ctx->screen->gen >= 5);
 
-   fd_screen_lock(batch->ctx->screen);
-   fd_batch_resource_write(batch, dst);
-   fd_screen_unlock(batch->ctx->screen);
+   /* Writing dst can flush a batch that depends on the current one, and so
+    * the current one as well.  Start anew with a fresh batch then:
+    */
+   do {
+      fd_batch_reference(&batch, NULL);
+      batch = fd_context_batch(ctx);
+
+      fd_screen_lock(ctx->screen);
+      fd_batch_resource_write(batch, dst);
+      fd_screen_unlock(ctx->screen);
+   } while (unlikely(batch->flushed));
 
    /* query_buffer_object isn't really the greatest thing for a tiler,
     * if the app tries to use the result of the query in the same batch.

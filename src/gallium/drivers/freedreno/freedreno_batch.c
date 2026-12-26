@@ -528,6 +528,12 @@ fd_batch_resource_write(struct fd_batch *batch, struct fd_resource *rsc)
    if (rsc->stencil)
       fd_batch_resource_write(batch, rsc->stencil);
 
+   /* Flushing another batch that depends on this one flushes this one too.
+    * It has no cmdstream any more then, and the caller has to start anew:
+    */
+   if (unlikely(batch->flushed))
+      return;
+
    /* note, invalidate write batch, to avoid further writes to rsc
     * resulting in a write-after-read hazard.
     */
@@ -551,6 +557,8 @@ fd_batch_resource_write(struct fd_batch *batch, struct fd_resource *rsc)
          }
 
          flush_write_batch(rsc);
+         if (unlikely(batch->flushed))
+            return;
       }
 
       foreach_batch (dep, cache, track->batch_mask) {
@@ -582,6 +590,9 @@ fd_batch_resource_read_slowpath(struct fd_batch *batch, struct fd_resource *rsc)
    if (rsc->stencil)
       fd_batch_resource_read(batch, rsc->stencil);
 
+   if (unlikely(batch->flushed))
+      return;
+
    DBG("%p: read %p", batch, rsc);
 
    struct fd_resource_tracking *track = rsc->track;
@@ -602,6 +613,8 @@ fd_batch_resource_read_slowpath(struct fd_batch *batch, struct fd_resource *rsc)
       }
 
       flush_write_batch(rsc);
+      if (unlikely(batch->flushed))
+         return;
    }
 
    fd_batch_add_resource(batch, rsc);

@@ -252,7 +252,8 @@ batch_draw_tracking(struct fd_batch *batch, const struct pipe_draw_info *info,
    fd_screen_unlock(ctx->screen);
 
 out:
-   fd_batch_update_queries(batch);
+   if (likely(!batch->flushed))
+      fd_batch_update_queries(batch);
 }
 
 static void

@@ -20,6 +20,14 @@ update_bound_stage(struct fd_context *ctx, mesa_shader_stage shader,
 {
    uint32_t bound_shader_stages = ctx->bound_shader_stages;
    if (bound) {
+      /* The resources of a stage that isn't bound are not tracked, but draws
+       * clean its dirty bits:
+       */
+      if (!(bound_shader_stages & BIT(shader))) {
+         ctx->dirty_shader_resource[shader] = (enum fd_dirty_shader_state) ~0;
+         ctx->dirty_resource |= FD_DIRTY_CONST | FD_DIRTY_TEX | FD_DIRTY_SSBO |
+                                FD_DIRTY_IMAGE;
+      }
       ctx->bound_shader_stages |= BIT(shader);
    } else {
       ctx->bound_shader_stages &= ~BIT(shader);
