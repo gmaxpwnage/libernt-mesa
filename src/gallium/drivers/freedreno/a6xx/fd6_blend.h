@@ -23,6 +23,7 @@
  */
 struct fd6_blend_variant {
    unsigned sample_mask;
+   uint8_t opaque_rts;     /* render targets whose alpha is always one */
    struct fd_ringbuffer *stateobj;
 };
 
@@ -33,6 +34,7 @@ struct fd6_blend_stateobj {
 
    struct fd_context *ctx;
    bool reads_dest;
+   uint8_t reads_dst_alpha;   /* render targets whose factors depend on it */
    uint32_t all_mrt_write_mask;
    struct util_dynarray variants;
 };
@@ -43,18 +45,33 @@ fd6_blend_stateobj(struct pipe_blend_state *blend)
    return (struct fd6_blend_stateobj *)blend;
 }
 
+static inline uint8_t
+fd6_opaque_rts(const struct pipe_framebuffer_state *pfb)
+{
+   uint8_t opaque_rts = 0;
+
+   for (unsigned i = 0; i < pfb->nr_cbufs; i++) {
+      if (pfb->cbufs[i].texture && !util_format_has_alpha(pfb->cbufs[i].format))
+         opaque_rts |= BIT(i);
+   }
+
+   return opaque_rts;
+}
+
 template <chip CHIP>
 struct fd6_blend_variant *
 __fd6_setup_blend_variant(struct fd6_blend_stateobj *blend,
-                          unsigned sample_mask);
+                          unsigned sample_mask, uint8_t opaque_rts);
 
 template <chip CHIP>
 static inline struct fd6_blend_variant *
 fd6_blend_variant(struct pipe_blend_state *cso, unsigned nr_samples,
-                  unsigned sample_mask)
+                  unsigned sample_mask, uint8_t opaque_rts)
 {
    struct fd6_blend_stateobj *blend = fd6_blend_stateobj(cso);
    unsigned mask = BITFIELD_MASK(nr_samples);
+
+   opaque_rts &= blend->reads_dst_alpha;
 
    util_dynarray_foreach (&blend->variants, struct fd6_blend_variant *, vp) {
       struct fd6_blend_variant *v = *vp;
@@ -62,12 +79,13 @@ fd6_blend_variant(struct pipe_blend_state *cso, unsigned nr_samples,
       /* mask out sample-mask bits that we don't care about to avoid
        * creating unnecessary variants
        */
-      if ((mask & v->sample_mask) == (mask & sample_mask)) {
+      if ((mask & v->sample_mask) == (mask & sample_mask) &&
+          v->opaque_rts == opaque_rts) {
          return v;
       }
    }
 
-   return __fd6_setup_blend_variant<CHIP>(blend, sample_mask);
+   return __fd6_setup_blend_variant<CHIP>(blend, sample_mask, opaque_rts);
 }
 
 void *fd6_blend_state_create(struct pipe_context *pctx,

@@ -38,10 +38,30 @@ blend_func(unsigned func)
    }
 }
 
+static bool
+uses_dst_alpha(unsigned factor)
+{
+   return factor == PIPE_BLENDFACTOR_DST_ALPHA ||
+          factor == PIPE_BLENDFACTOR_INV_DST_ALPHA ||
+          factor == PIPE_BLENDFACTOR_SRC_ALPHA_SATURATE;
+}
+
+/* The memory of a format like B8G8R8X8 has an alpha channel, of any content. */
+static enum adreno_rb_blend_factor
+color_factor(unsigned factor, bool opaque)
+{
+   if (opaque && uses_dst_alpha(factor)) {
+      factor = factor == PIPE_BLENDFACTOR_DST_ALPHA ? PIPE_BLENDFACTOR_ONE :
+                                                      PIPE_BLENDFACTOR_ZERO;
+   }
+
+   return fd_blend_factor(factor);
+}
+
 template <chip CHIP>
 struct fd6_blend_variant *
 __fd6_setup_blend_variant(struct fd6_blend_stateobj *blend,
-                          unsigned sample_mask)
+                          unsigned sample_mask, uint8_t opaque_rts)
 {
    const struct pipe_blend_state *cso = &blend->base;
    struct fd6_blend_variant *so;
@@ -70,9 +90,9 @@ __fd6_setup_blend_variant(struct fd6_blend_stateobj *blend,
          rt = &cso->rt[0];
 
       crb.add(A6XX_RB_MRT_BLEND_CONTROL(i,
-                 .rgb_src_factor = fd_blend_factor(rt->rgb_src_factor),
+                 .rgb_src_factor = color_factor(rt->rgb_src_factor, opaque_rts & BIT(i)),
                  .rgb_blend_opcode = blend_func(rt->rgb_func),
-                 .rgb_dest_factor = fd_blend_factor(rt->rgb_dst_factor),
+                 .rgb_dest_factor = color_factor(rt->rgb_dst_factor, opaque_rts & BIT(i)),
                  .alpha_src_factor = fd_blend_factor(rt->alpha_src_factor),
                  .alpha_blend_opcode = blend_func(rt->alpha_func),
                  .alpha_dest_factor = fd_blend_factor(rt->alpha_dst_factor),
@@ -133,6 +153,7 @@ __fd6_setup_blend_variant(struct fd6_blend_stateobj *blend,
 
    so->stateobj = crb;
    so->sample_mask = sample_mask;
+   so->opaque_rts = opaque_rts;
 
    util_dynarray_append(&blend->variants, so);
 
@@ -168,6 +189,9 @@ fd6_blend_state_create(struct pipe_context *pctx,
          &cso->rt[cso->independent_blend_enable ? i : 0];
 
       so->reads_dest |= rt->blend_enable;
+      if (rt->blend_enable && (uses_dst_alpha(rt->rgb_src_factor) ||
+                               uses_dst_alpha(rt->rgb_dst_factor)))
+         so->reads_dst_alpha |= BIT(i);
 
       so->all_mrt_write_mask |= rt->colormask << (4 * i);
    }

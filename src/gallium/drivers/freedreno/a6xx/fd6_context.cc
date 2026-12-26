@@ -167,7 +167,8 @@ setup_state_map(struct fd_context *ctx)
                       FD_DIRTY_FRAMEBUFFER | FD_DIRTY_RASTERIZER_DISCARD |
                          FD_DIRTY_PROG | FD_DIRTY_BLEND_DUAL,
                       BIT(FD6_GROUP_PROG_FB_RAST));
-   fd_context_add_map(ctx, FD_DIRTY_BLEND | FD_DIRTY_SAMPLE_MASK,
+   fd_context_add_map(ctx,
+                      FD_DIRTY_BLEND | FD_DIRTY_SAMPLE_MASK | FD_DIRTY_FRAMEBUFFER,
                       BIT(FD6_GROUP_BLEND));
    fd_context_add_map(ctx, FD_DIRTY_SAMPLE_LOCATIONS, BIT(FD6_GROUP_SAMPLE_LOCATIONS));
    fd_context_add_map(ctx, FD_DIRTY_BLEND_COLOR, BIT(FD6_GROUP_BLEND_COLOR));

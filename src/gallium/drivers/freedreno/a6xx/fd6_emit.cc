@@ -623,7 +623,8 @@ fd6_emit_3d_state(fd_cs &cs, struct fd6_emit *emit)
          fd6_state_take_group(&emit->state, state, FD6_GROUP_PROG_FB_RAST);
          break;
       case FD6_GROUP_BLEND:
-         state = fd6_blend_variant<CHIP>(ctx->blend, pfb->samples, ctx->sample_mask)
+         state = fd6_blend_variant<CHIP>(ctx->blend, pfb->samples, ctx->sample_mask,
+                                         fd6_opaque_rts(pfb))
                     ->stateobj;
          fd6_state_add_group(&emit->state, state, FD6_GROUP_BLEND);
          break;
