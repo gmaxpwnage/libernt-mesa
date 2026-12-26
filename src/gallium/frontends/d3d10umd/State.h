@@ -186,6 +186,7 @@ struct Device
    HANDLE hContext;
    struct Order *order;
    DWORD order_thread;
+   struct VideoShaders *video;
 
    D3DDDI_DEVICECALLBACKS KTCallbacks;
    D3D10DDI_CORELAYER_DEVICECALLBACKS UMCallbacks;

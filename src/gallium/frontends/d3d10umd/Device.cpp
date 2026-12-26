@@ -42,6 +42,7 @@
 #include "Shader.h"
 #include "State.h"
 #include "Format.h"
+#include "Video.h"
 
 #include <float.h>
 
@@ -1023,6 +1024,11 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
    pCreateData->DXGIBaseDDI.pDXGIDDIBaseFunctions->pfnBlt =
       _Blt;
 
+#ifdef GALLIUM_FREEDRENO
+   if (isD3D11_1 && pCreateData->ppfnRetrieveSubObject)
+      *pCreateData->ppfnRetrieveSubObject = RetrieveSubObject;
+#endif
+
    if (0) {
       return S_OK;
    } else {
@@ -1056,6 +1062,9 @@ DestroyDevice(D3D10DDI_HDEVICE hDevice)   // IN
 
    OrderDestroy(pDevice);
    pipe->flush(pipe, NULL, 0);
+#ifdef GALLIUM_FREEDRENO
+   DestroyVideoState(pDevice);
+#endif
 
    for (i = 0; i < PIPE_MAX_SO_BUFFERS; ++i) {
       pipe_so_target_reference(&pDevice->so_targets[i], NULL);
@@ -1520,8 +1529,12 @@ CheckFormatSupport(D3D10DDI_HDEVICE hDevice, // IN
 
    *pFormatCaps = 0;
 
+#ifdef GALLIUM_FREEDRENO
+   *pFormatCaps = VideoFormatSupport(CastDevice(hDevice), Format);
+#endif
+
    if (Format == DXGI_FORMAT_NV12 || Format == DXGI_FORMAT_YUY2) {
-      *pFormatCaps = D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE | D3D11_1DDI_FORMAT_SUPPORT_UAV_WRITES;
+      *pFormatCaps |= D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE | D3D11_1DDI_FORMAT_SUPPORT_UAV_WRITES;
       if (Format == DXGI_FORMAT_NV12)
          *pFormatCaps |= D3D11_1DDI_FORMAT_SUPPORT_SHADER_GATHER | D3D10_DDI_FORMAT_SUPPORT_RENDERTARGET |
                          D3D10_DDI_FORMAT_SUPPORT_BLENDABLE;
