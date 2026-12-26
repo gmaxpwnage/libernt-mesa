@@ -204,6 +204,8 @@ struct tu_pipeline
     */
    struct {
       bool raster_order_attachment_access;
+      /* The samples of the rasterizer do not depend on the attachments. */
+      bool mixed_samples;
    } output;
 
    /* In other words - framebuffer fetch support */

@@ -1293,6 +1293,29 @@ tu6_update_msaa(struct tu_cmd_buffer *cmd)
     */
    if (samples == 0)
       samples = VK_SAMPLE_COUNT_1_BIT;
+
+   if (cmd->state.mixed_samples) {
+      const enum a3xx_msaa_samples dest =
+         tu_msaa_samples(MAX2(cmd->state.subpass->samples, 1));
+      const bool disable = cmd->state.msaa_disable || dest == MSAA_ONE;
+      /* With bit 3 the samples of the rasterizer do not depend on those of
+       * the destination.
+       */
+      const uint32_t raster = 8 | tu_msaa_samples(samples);
+      tu_crb crb = cmd->draw_cs.crb(6);
+
+      crb.add(A6XX_TPL1_RAS_MSAA_CNTL(.dword = raster));
+      crb.add(A6XX_TPL1_DEST_MSAA_CNTL(.samples = dest,
+                                       .msaa_disable = disable));
+      crb.add(GRAS_SC_RAS_MSAA_CNTL(CHIP, .dword = raster));
+      crb.add(GRAS_SC_DEST_MSAA_CNTL(CHIP, .samples = dest,
+                                     .msaa_disable = disable));
+      crb.add(A6XX_RB_RAS_MSAA_CNTL(.dword = raster));
+      crb.add(A6XX_RB_DEST_MSAA_CNTL(.samples = dest,
+                                     .msaa_disable = disable));
+      return;
+   }
+
    tu6_emit_msaa<CHIP>(&cmd->draw_cs, samples, cmd->state.msaa_disable);
 }
 
@@ -5525,6 +5548,11 @@ tu_CmdBindPipeline(VkCommandBuffer commandBuffer,
 
    vk_cmd_set_dynamic_graphics_state(&cmd->vk,
                                      &gfx_pipeline->dynamic_state);
+   if (cmd->state.mixed_samples != pipeline->output.mixed_samples) {
+      cmd->state.mixed_samples = pipeline->output.mixed_samples;
+      BITSET_SET(cmd->vk.dynamic_graphics_state.dirty,
+                 MESA_VK_DYNAMIC_MS_RASTERIZATION_SAMPLES);
+   }
    cmd->state.program = pipeline->program;
 
    cmd->state.load_state = pipeline->load_state;
@@ -8624,6 +8652,8 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
 
    if (BITSET_TEST(cmd->vk.dynamic_graphics_state.dirty,
                    MESA_VK_DYNAMIC_MS_RASTERIZATION_SAMPLES) ||
+       (cmd->state.mixed_samples &&
+        (cmd->state.dirty & TU_CMD_DIRTY_SUBPASS)) ||
        (cmd->state.dirty & TU_CMD_DIRTY_DRAW_STATE)) {
       tu6_update_msaa<CHIP>(cmd);
    }

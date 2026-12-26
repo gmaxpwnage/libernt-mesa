@@ -4420,6 +4420,12 @@ tu_pipeline_builder_parse_multisample_and_color_blend(
       ? builder->create_info->pColorBlendState
       : &dummy_blend_info;
 
+   const VkPipelineMultisampleStateCreateInfo *msaa_info =
+      builder->create_info->pMultisampleState;
+   pipeline->output.mixed_samples = msaa_info &&
+      vk_find_struct_const(msaa_info->pNext,
+                           PIPELINE_COVERAGE_REDUCTION_STATE_CREATE_INFO_NV);
+
    if (builder->graphics_state.rp->attachments &
        MESA_VK_RP_ATTACHMENT_ANY_COLOR_BITS) {
       pipeline->output.raster_order_attachment_access =

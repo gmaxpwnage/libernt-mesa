@@ -2799,9 +2799,14 @@ tu_copy_image_to_buffer(struct tu_cmd_buffer *cmd,
       dst_format = PIPE_FORMAT_S8_UINT;
    }
 
+   /* The 2d path can't leave out the stencil of D24S8. */
+   const bool depth_only =
+      src_image->vk.format == VK_FORMAT_D24_UNORM_S8_UINT &&
+      info->imageSubresource.aspectMask == VK_IMAGE_ASPECT_DEPTH_BIT;
+
    /* note: could use "R8_UNORM" when no UBWC */
    unsigned blit_param = 0;
-   if (dst_format == PIPE_FORMAT_Y8_UNORM) {
+   if (dst_format == PIPE_FORMAT_Y8_UNORM || depth_only) {
       ops = &r3d_ops<CHIP>;
       blit_param = R3D_COPY;
    }
@@ -2827,6 +2832,8 @@ tu_copy_image_to_buffer(struct tu_cmd_buffer *cmd,
    struct fdl6_view src;
    tu_image_view_copy<CHIP>(&src, src_image, src_format,
                             &info->imageSubresource, offset.z);
+   if (depth_only)
+      tu_desc_set_swiz<CHIP>(src.descriptor, tu_swiz(X, Y, Z, 0));
 
    for (uint32_t i = 0; i < layers; i++) {
       ops->src(cmd, cs, &src, i, VK_FILTER_NEAREST, dst_format);
