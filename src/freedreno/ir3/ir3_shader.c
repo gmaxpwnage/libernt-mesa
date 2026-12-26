@@ -931,6 +931,8 @@ translate_xfb_info(nir_shader *nir, struct ir3_stream_output_info *info)
    }
 
    info->streams_written = xfb->streams_written;
+   if (nir->info.stage == MESA_SHADER_GEOMETRY)
+      info->streams_written |= nir->info.gs.active_stream_mask;
 
    for (int i = 0; i < xfb->output_count; i++) {
       info->output[i].location = xfb->outputs[i].location;

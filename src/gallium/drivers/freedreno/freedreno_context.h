@@ -81,6 +81,11 @@ struct fd_stream_output_target {
    /* stride of the last stream out recorded to this target, for
     * glDrawTransformFeedback(). */
    uint32_t stride;
+   /* a6xx+: where the next draw starts to write (in bytes), as long as
+    * offset_buf doesn't tell it:
+    */
+   uint32_t start;
+   bool reset;
 };
 
 struct fd_streamout_stateobj {

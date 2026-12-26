@@ -314,6 +314,9 @@ template <chip CHIP>
 void
 tu6_emit_shared_consts_enable(struct tu_crb &crb, bool shared_consts_enable);
 
+unsigned
+tu6_streamout_size(const struct ir3_shader_variant *v);
+
 template <chip CHIP>
 void
 tu6_emit_vpc(struct tu_cs *cs,

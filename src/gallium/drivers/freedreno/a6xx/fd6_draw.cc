@@ -410,8 +410,10 @@ draw_vbos(struct fd_context *ctx, const struct pipe_draw_info *info,
       emit.dirty_groups |= BIT(FD6_GROUP_DRIVER_PARAMS);
    }
 
-   /* If we are doing xfb, we need to emit the xfb state on every draw: */
-   if (emit.prog->stream_output)
+   /* If we are doing xfb, we need to emit the xfb state on every draw, and
+    * once more after the last one to turn it off:
+    */
+   if (emit.prog->stream_output || ctx->last.streamout_mask)
       emit.dirty_groups |= BIT(FD6_GROUP_SO);
 
    if (unlikely(ctx->stats_users > 0)) {

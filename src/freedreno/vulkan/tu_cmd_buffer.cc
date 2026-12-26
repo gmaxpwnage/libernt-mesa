@@ -5174,6 +5174,7 @@ tu_CmdBindTransformFeedbackBuffersEXT(VkCommandBuffer commandBuffer,
                       VPC_SO_BUFFER_SIZE(CHIP, idx, size + offset));
 
       cmd->state.streamout_offset[idx] = offset;
+      cmd->state.streamout_bound |= BIT(idx);
    }
 
    tu_cond_exec_end(cs);
@@ -5198,8 +5199,12 @@ tu_CmdBeginTransformFeedbackEXT(VkCommandBuffer commandBuffer,
    tu_cs_emit_regs(cs, VPC_SO_OVERRIDE(CHIP, false));
 
    /* TODO: only update offset for active buffers */
-   for (uint32_t i = 0; i < IR3_MAX_SO_BUFFERS; i++)
+   for (uint32_t i = 0; i < IR3_MAX_SO_BUFFERS; i++) {
       tu_cs_emit_regs(cs, VPC_SO_BUFFER_OFFSET(CHIP, i, cmd->state.streamout_offset[i]));
+      /* Without a stride it only makes a stream count its primitives. */
+      if (!(cmd->state.streamout_bound & BIT(i)))
+         tu_cs_emit_regs(cs, VPC_SO_BUFFER_SIZE(CHIP, i, ~3u));
+   }
 
    for (uint32_t i = 0; i < (pCounterBuffers ? counterBufferCount : 0); i++) {
       uint32_t idx = firstCounterBuffer + i;

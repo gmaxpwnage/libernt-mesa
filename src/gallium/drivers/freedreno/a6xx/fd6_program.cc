@@ -346,7 +346,9 @@ setup_stream_out(struct fd_context *ctx, struct fd6_program_state *state,
          if (l->var[idx].slot == slot)
             break;
 
-      assert(idx < l->cnt);
+      /* the shader never writes it: */
+      if (idx == l->cnt)
+         continue;
 
       for (unsigned j = 0; j < out->num_components; j++) {
          unsigned c = j + out->start_component;
@@ -384,11 +386,14 @@ setup_stream_out(struct fd_context *ctx, struct fd6_program_state *state,
 
    fd_crb crb(ctx->pipe, nreg);
 
+   unsigned buf_stream[IR3_MAX_SO_BUFFERS];
+   ir3_get_so_buffer_streams(strmout, buf_stream);
+
    crb.add(VPC_SO_CNTL(CHIP,
-      .buf0_stream = 1 + strmout->output[0].stream,
-      .buf1_stream = 1 + strmout->output[1].stream,
-      .buf2_stream = 1 + strmout->output[2].stream,
-      .buf3_stream = 1 + strmout->output[3].stream,
+      .buf0_stream = buf_stream[0],
+      .buf1_stream = buf_stream[1],
+      .buf2_stream = buf_stream[2],
+      .buf3_stream = buf_stream[3],
       .stream_enable = strmout->streams_written,
    ));
 

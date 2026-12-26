@@ -384,15 +384,16 @@ fd6_emit_streamout(fd_cs &cs, struct fd6_emit *emit) assert_dt
    struct fd_streamout_stateobj *so = &ctx->streamout;
    unsigned streamout_mask = 0;
 
-   if (!info)
-      return;
-
-   for (unsigned i = 0; i < so->num_targets; i++) {
+   for (unsigned i = 0; info && i < IR3_MAX_SO_BUFFERS; i++) {
       struct fd_stream_output_target *target =
-         fd_stream_output_target(so->targets[i]);
+         i < so->num_targets ? fd_stream_output_target(so->targets[i]) : NULL;
 
-      if (!target)
+      if (!target) {
+         /* Without a stride it only makes a stream count its primitives. */
+         fd_pkt4(cs, 1)
+            .add(VPC_SO_BUFFER_SIZE(CHIP, i, info->stride[i] ? 0 : ~3u));
          continue;
+      }
 
       target->stride = info->stride[i];
 
@@ -402,15 +403,16 @@ fd6_emit_streamout(fd_cs &cs, struct fd6_emit *emit) assert_dt
 
       struct fd_bo *offset_bo = fd_resource(target->offset_buf)->bo;
 
-      if (so->reset & (1 << i)) {
-         assert(so->offsets[i] == 0);
+      if (target->reset) {
+         uint32_t offset = target->base.buffer_offset + target->start;
 
+         /* in the units of the counter that the flush event writes: */
          fd_pkt7(cs, CP_MEM_WRITE, 3)
             .add(A5XX_CP_MEM_WRITE_ADDR(offset_bo))
-            .add(target->base.buffer_offset);
+            .add(CHIP == A6XX ? offset / 4 : offset);
 
          fd_pkt4(cs, 1)
-            .add(VPC_SO_BUFFER_OFFSET(CHIP, i,target->base.buffer_offset));
+            .add(VPC_SO_BUFFER_OFFSET(CHIP, i, offset));
       } else {
          fd_pkt7(cs, CP_MEM_TO_REG, 3)
             .add(CP_MEM_TO_REG_0(
@@ -425,12 +427,14 @@ fd6_emit_streamout(fd_cs &cs, struct fd6_emit *emit) assert_dt
       fd_pkt4(cs, 2)
          .add(VPC_SO_FLUSH_BASE(CHIP, i, offset_bo));
 
-      so->reset &= ~(1 << i);
+      target->reset = false;
 
       streamout_mask |= (1 << i);
    }
 
    if (streamout_mask) {
+      /* The offsets above would be set back in each tile: */
+      ctx->batch->single_pass = true;
       fd6_state_add_group(&emit->state, prog->streamout_stateobj, FD6_GROUP_SO);
    } else if (ctx->last.streamout_mask != 0) {
       /* If we transition from a draw with streamout to one without, turn

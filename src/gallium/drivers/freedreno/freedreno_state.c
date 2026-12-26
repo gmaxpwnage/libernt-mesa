@@ -629,6 +629,7 @@ fd_create_stream_output_target(struct pipe_context *pctx,
 
    target->offset_buf = pipe_buffer_create(
       pctx->screen, PIPE_BIND_CUSTOM, PIPE_USAGE_IMMUTABLE, sizeof(uint32_t));
+   target->reset = true;
 
    assert(rsc->b.b.target == PIPE_BUFFER);
    util_range_add(&rsc->b.b, &rsc->valid_buffer_range, buffer_offset,
@@ -647,6 +648,29 @@ fd_stream_output_target_destroy(struct pipe_context *pctx,
    pipe_resource_reference(&cso->offset_buf, NULL);
 
    FREE(target);
+}
+
+static uint32_t
+fd_stream_output_target_offset(struct pipe_stream_output_target *ptarget)
+{
+   struct fd_stream_output_target *target = fd_stream_output_target(ptarget);
+   struct fd_context *ctx = fd_context(ptarget->context);
+   struct pipe_transfer *transfer;
+   uint32_t offset;
+
+   if (target->reset)
+      return target->start;
+
+   const uint32_t *counter = pipe_buffer_map(ptarget->context, target->offset_buf,
+                                             PIPE_MAP_READ, &transfer);
+   if (!counter)
+      return 0;
+
+   /* a6xx counts dwords, later gens bytes: */
+   offset = *counter * (ctx->screen->gen == 6 ? 4 : 1);
+   pipe_buffer_unmap(ptarget->context, transfer);
+
+   return offset - ptarget->buffer_offset;
 }
 
 static void
@@ -683,6 +707,10 @@ fd_set_stream_output_targets(struct pipe_context *pctx, unsigned num_targets,
          struct fd_stream_output_target *target = fd_stream_output_target(targets[i]);
          fd_resource_set_usage(target->offset_buf, FD_DIRTY_STREAMOUT);
          fd_dirty_resource(ctx, target->offset_buf, FD_DIRTY_STREAMOUT, true);
+         if (reset) {
+            target->start = offsets[i];
+            target->reset = true;
+         }
       }
 
       if (!changed && !reset)
@@ -790,6 +818,8 @@ fd_state_init(struct pipe_context *pctx)
    pctx->bind_vertex_elements_state = fd_vertex_state_bind;
 
    pctx->create_stream_output_target = fd_create_stream_output_target;
+   if (fd_screen(pctx->screen)->gen >= 6)
+      pctx->stream_output_target_offset = fd_stream_output_target_offset;
    pctx->stream_output_target_destroy = fd_stream_output_target_destroy;
    pctx->set_stream_output_targets = fd_set_stream_output_targets;
 

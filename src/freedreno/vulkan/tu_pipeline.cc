@@ -483,6 +483,22 @@ tu6_emit_shared_consts_enable(struct tu_crb &crb, bool enable)
 }
 TU_GENX(tu6_emit_shared_consts_enable);
 
+/* Note: 64 here comes from the HW layout of the program RAM. The program
+ * for stream N is at DWORD 64 * N.
+ */
+#define A6XX_SO_PROG_DWORDS 64
+
+/* The most dwords that tu6_setup_streamout() emits. An output touches up to
+ * three dwords of the program, and may start a new range of them.
+ */
+unsigned
+tu6_streamout_size(const struct ir3_shader_variant *v)
+{
+   const unsigned max_regs = IR3_MAX_SO_STREAMS * A6XX_SO_PROG_DWORDS * 3 / 2;
+
+   return 1 + 2 * (6 + MIN2(v->stream_output.num_outputs * 4, max_regs));
+}
+
 template <chip CHIP>
 static void
 tu6_setup_streamout(struct tu_cs *cs,
@@ -490,10 +506,6 @@ tu6_setup_streamout(struct tu_cs *cs,
                     const struct ir3_shader_linkage *l)
 {
    const struct ir3_stream_output_info *info = &v->stream_output;
-   /* Note: 64 here comes from the HW layout of the program RAM. The program
-    * for stream N is at DWORD 64 * N.
-    */
-#define A6XX_SO_PROG_DWORDS 64
    uint32_t prog[A6XX_SO_PROG_DWORDS * IR3_MAX_SO_STREAMS] = {};
    BITSET_DECLARE(valid_dwords, A6XX_SO_PROG_DWORDS * IR3_MAX_SO_STREAMS) = {0};
    bool has_pc_dgen_so_cntl = cs->device->physical_device->info->props.has_pc_dgen_so_cntl;
@@ -553,14 +565,17 @@ tu6_setup_streamout(struct tu_cs *cs,
       prog_count += end - start + 1;
    }
 
+   unsigned buf_stream[IR3_MAX_SO_BUFFERS];
+   ir3_get_so_buffer_streams(info, buf_stream);
+
    tu_crb crb = cs->crb(6 + prog_count);
 
    crb.add(VPC_SO_CNTL(
       CHIP,
-      .buf0_stream = info->stride[0] > 0 ? 1 + info->buffer_to_stream[0] : 0,
-      .buf1_stream = info->stride[1] > 0 ? 1 + info->buffer_to_stream[1] : 0,
-      .buf2_stream = info->stride[2] > 0 ? 1 + info->buffer_to_stream[2] : 0,
-      .buf3_stream = info->stride[3] > 0 ? 1 + info->buffer_to_stream[3] : 0,
+      .buf0_stream = buf_stream[0],
+      .buf1_stream = buf_stream[1],
+      .buf2_stream = buf_stream[2],
+      .buf3_stream = buf_stream[3],
       .stream_enable = info->streams_written));
    for (uint32_t i = 0; i < 4; i++) {
       crb.add(VPC_SO_BUFFER_STRIDE(CHIP, i, info->stride[i]));
@@ -1477,6 +1492,11 @@ tu_pipeline_allocate_cs(struct tu_device *dev,
                              VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT |
                              VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT)) {
          size += tu6_load_state_size(pipeline, layout);
+
+         for (unsigned i = MESA_SHADER_VERTEX; i <= MESA_SHADER_GEOMETRY; i++) {
+            if (pipeline->shaders[i] && pipeline->shaders[i]->variant)
+               size += tu6_streamout_size(pipeline->shaders[i]->variant);
+         }
       }
    } else {
       size += tu6_load_state_size(pipeline, layout);
@@ -2416,7 +2436,8 @@ tu_emit_program_state(struct tu_cs *sub_cs,
    const struct ir3_shader_variant *gs = variants[MESA_SHADER_GEOMETRY];
    const struct ir3_shader_variant *fs = variants[MESA_SHADER_FRAGMENT];
 
-   tu_cs_begin_sub_stream(sub_cs, 512, &prog_cs);
+   const struct ir3_shader_variant *so = gs ? gs : hs ? ds : vs;
+   tu_cs_begin_sub_stream(sub_cs, 512 + tu6_streamout_size(so), &prog_cs);
    tu6_emit_vpc<CHIP>(&prog_cs, vs, hs, ds, gs, fs);
    prog->vpc_state = tu_cs_end_draw_state(sub_cs, &prog_cs);
 

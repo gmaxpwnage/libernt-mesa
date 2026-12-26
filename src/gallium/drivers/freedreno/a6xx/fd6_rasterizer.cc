@@ -34,7 +34,7 @@ __fd6_setup_rasterizer_stateobj(struct fd_context *ctx,
       psize_max = cso->point_size;
    }
 
-   unsigned nreg = (CHIP >= A7XX) ? 76 : 15;
+   unsigned nreg = (CHIP >= A7XX) ? 78 : 17;
    if (CHIP >= A8XX)
       nreg++;
 
@@ -90,6 +90,26 @@ __fd6_setup_rasterizer_stateobj(struct fd_context *ctx,
    default:
       assert(cso->fill_front == PIPE_POLYGON_MODE_FILL);
       break;
+   }
+
+   crb.add(VPC_RAST_STREAM_CNTL(CHIP,
+                 .stream = cso->rasterization_stream,
+                 .discard = cso->rasterizer_discard,
+           )
+   );
+
+   if (CHIP == A6XX) {
+      crb.add(PC_RAST_STREAM_CNTL(CHIP,
+                    .stream = cso->rasterization_stream,
+                    .discard = cso->rasterizer_discard,
+              )
+      );
+   } else if (CHIP == A7XX) {
+      crb.add(VPC_RAST_STREAM_CNTL_V2(CHIP,
+                    .stream = cso->rasterization_stream,
+                    .discard = cso->rasterizer_discard,
+              )
+      );
    }
 
    crb.add(VPC_RAST_CNTL(CHIP, mode));

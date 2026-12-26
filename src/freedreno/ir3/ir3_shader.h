@@ -120,7 +120,7 @@ struct ir3_driver_params_fs {
 #define IR3_MAX_SHADER_IMAGES   32
 #define IR3_MAX_SO_BUFFERS      4
 #define IR3_MAX_SO_STREAMS      4
-#define IR3_MAX_SO_OUTPUTS      128
+#define IR3_MAX_SO_OUTPUTS      (128 * IR3_MAX_SO_STREAMS)
 #define IR3_MAX_UBO_PUSH_RANGES 32
 
 /* mirrors SYSTEM_VALUE_BARYCENTRIC_ but starting from 0 */
@@ -335,6 +335,28 @@ struct ir3_stream_output_info {
     */
    struct ir3_stream_output output[IR3_MAX_SO_OUTPUTS];
 };
+
+/**
+ * The stream of each buffer as VPC_SO_CNTL wants it, 0 for none.  The hardware
+ * only counts the primitives of a stream as written if it has a buffer, so
+ * streams that write nothing get the unused ones.
+ */
+static inline void
+ir3_get_so_buffer_streams(const struct ir3_stream_output_info *info,
+                          unsigned buf_stream[IR3_MAX_SO_BUFFERS])
+{
+   unsigned streams = info->streams_written;
+
+   for (unsigned i = 0; i < IR3_MAX_SO_BUFFERS; i++) {
+      buf_stream[i] = info->stride[i] ? 1 + info->buffer_to_stream[i] : 0;
+      if (info->stride[i])
+         streams &= ~BITFIELD_BIT(info->buffer_to_stream[i]);
+   }
+   for (unsigned i = 0; streams && i < IR3_MAX_SO_BUFFERS; i++) {
+      if (!buf_stream[i])
+         buf_stream[i] = 1 + u_bit_scan(&streams);
+   }
+}
 
 /**
  * Starting from a4xx, HW supports pre-dispatching texture sampling
