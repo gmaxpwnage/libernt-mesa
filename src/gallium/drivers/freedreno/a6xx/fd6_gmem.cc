@@ -45,6 +45,7 @@ emit_mrt(fd_crb &crb, struct pipe_framebuffer_state *pfb,
     */
    unsigned max_layer_index = 0;
    enum a6xx_format mrt0_format = FMT6_NONE;
+   uint32_t written = 0;
 
    for (i = 0; i < pfb->nr_cbufs; i++) {
       enum a3xx_color_swap swap = WZYX;
@@ -116,7 +117,17 @@ emit_mrt(fd_crb &crb, struct pipe_framebuffer_state *pfb,
 
       if (i == 0)
          mrt0_format = format;
+      written |= BIT(i);
    }
+
+   /* The second source of dual-source blending is converted to the format of
+    * MRT1, which must not be left from an earlier framebuffer.
+    */
+   u_foreach_bit (i, BITFIELD_MASK(A6XX_MAX_RENDER_TARGETS) & ~written) {
+      crb.add(RB_MRT_BUF_INFO(CHIP, i));
+      crb.add(A6XX_SP_PS_MRT_REG(i, .dword = 0));
+   }
+
    if (pfb->zsbuf.texture)
       max_layer_index = pfb->zsbuf.last_layer - pfb->zsbuf.first_layer;
 
