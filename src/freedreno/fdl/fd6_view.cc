@@ -66,6 +66,13 @@ fdl6_format_swiz(enum pipe_format format, bool has_z24uint_s8uint,
       format_swiz[1] = PIPE_SWIZZLE_X;
       format_swiz[2] = PIPE_SWIZZLE_Y;
       break;
+   case PIPE_FORMAT_G8R8_G8B8_UNORM:
+   case PIPE_FORMAT_R8G8_B8G8_UNORM:
+      /* TODO: border colors */
+      format_swiz[0] = PIPE_SWIZZLE_Y;
+      format_swiz[1] = PIPE_SWIZZLE_X;
+      format_swiz[3] = PIPE_SWIZZLE_1;
+      break;
    case PIPE_FORMAT_DXT1_RGB:
    case PIPE_FORMAT_DXT1_SRGB:
       /* same hardware format is used for BC1_RGB / BC1_RGBA */

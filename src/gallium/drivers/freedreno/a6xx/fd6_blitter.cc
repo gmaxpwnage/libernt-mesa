@@ -1574,6 +1574,13 @@ fd6_blit(struct fd_context *ctx, const struct pipe_blit_info *info) assert_dt
          override_format = util_format_snorm_to_unorm(info->src.format);
       } else if (info->src.format == PIPE_FORMAT_R9G9B9E5_FLOAT) {
          override_format = PIPE_FORMAT_R32_UINT;
+      } else if (util_format_is_float16(info->src.format) &&
+                 !is_ubwc(info->src.resource, info->src.level) &&
+                 !is_ubwc(info->dst.resource, info->dst.level)) {
+         /* Neither the 2d nor the 3d path keeps the bits of NaNs: */
+         override_format = util_format_get_array(
+            UTIL_FORMAT_TYPE_UNSIGNED, 16,
+            util_format_get_nr_components(info->src.format), false, true);
       }
 
       if (override_format != PIPE_FORMAT_NONE)

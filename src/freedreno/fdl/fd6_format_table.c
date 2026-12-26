@@ -179,7 +179,7 @@ static const struct fd6_format formats[PIPE_FORMAT_COUNT] = {
    V__(R8G8B8A8_SSCALED, 8_8_8_8_SINT,          WZYX),
 
    VTC(B8G8R8A8_UNORM,   8_8_8_8_UNORM,         WXYZ),
-   _TC(B8G8R8X8_UNORM,   8_8_8_8_UNORM,         WXYZ),
+   VTC(B8G8R8X8_UNORM,   8_8_8_8_UNORM,         WXYZ),
    _TC(B8G8R8A8_SRGB,    8_8_8_8_UNORM,         WXYZ),
    _TC(B8G8R8X8_SRGB,    8_8_8_8_UNORM,         WXYZ),
    VTC(B8G8R8A8_SNORM,   8_8_8_8_SNORM,         WXYZ),
@@ -319,10 +319,10 @@ static const struct fd6_format formats[PIPE_FORMAT_COUNT] = {
    _T_(BPTC_RGB_FLOAT,  BPTC_FLOAT,             WZYX),
    _T_(BPTC_RGB_UFLOAT, BPTC_UFLOAT,            WZYX),
 
-   _T_(RGTC1_UNORM, RGTC1_UNORM_FAST,           WZYX),
-   _T_(RGTC1_SNORM, RGTC1_SNORM_FAST,           WZYX),
-   _T_(RGTC2_UNORM, RGTC2_UNORM_FAST,           WZYX),
-   _T_(RGTC2_SNORM, RGTC2_SNORM_FAST,           WZYX),
+   _T_(RGTC1_UNORM, RGTC1_UNORM,                WZYX),
+   _T_(RGTC1_SNORM, RGTC1_SNORM,                WZYX),
+   _T_(RGTC2_UNORM, RGTC2_UNORM,                WZYX),
+   _T_(RGTC2_SNORM, RGTC2_SNORM,                WZYX),
    _T_(LATC1_UNORM, RGTC1_UNORM_FAST,           WZYX),
    _T_(LATC1_SNORM, RGTC1_SNORM_FAST,           WZYX),
    _T_(LATC2_UNORM, RGTC2_UNORM_FAST,           WZYX),
@@ -375,6 +375,8 @@ static const struct fd6_format formats[PIPE_FORMAT_COUNT] = {
 
    _T_(G8B8_G8R8_UNORM, R8G8R8B8_422_UNORM,     WZYX), /* YUYV */
    _T_(B8G8_R8G8_UNORM, G8R8B8R8_422_UNORM,     WZYX), /* UYVY */
+   _T_(G8R8_G8B8_UNORM, R8G8R8B8_422_UNORM,     WZYX),
+   _T_(R8G8_B8G8_UNORM, G8R8B8R8_422_UNORM,     WZYX),
 
    _T_(R8_G8B8_420_UNORM, R8_G8B8_2PLANE_420_UNORM, WZYX), /* Gallium NV12 */
    _T_(G8_B8R8_420_UNORM, R8_G8B8_2PLANE_420_UNORM, WZYX), /* Vulkan NV12 */

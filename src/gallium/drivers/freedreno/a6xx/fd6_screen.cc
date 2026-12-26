@@ -104,12 +104,12 @@ fd6_screen_is_format_supported(struct pipe_screen *pscreen,
     */
    if (util_format_is_luminance_alpha(format) ||
        util_format_is_luminance(format) ||
-       util_format_is_alpha(format) ||
+       (util_format_is_alpha(format) && format != PIPE_FORMAT_A8_UNORM) ||
        util_format_is_intensity(format))
       retval &= ~PIPE_BIND_SHADER_IMAGE;
 
    if (usage & PIPE_BIND_SHADER_IMAGE) {
-      if (sample_count > 0)
+      if (sample_count > 1)
          return false;
 
       /* So, this only matters for image writes but 'usage' doesn't
@@ -122,11 +122,14 @@ fd6_screen_is_format_supported(struct pipe_screen *pscreen,
 
    if ((usage &
         (PIPE_BIND_RENDER_TARGET | PIPE_BIND_DISPLAY_TARGET |
-         PIPE_BIND_SCANOUT | PIPE_BIND_SHARED)) &&
+         PIPE_BIND_SCANOUT)) &&
        has_color && has_tex) {
       retval |= usage & (PIPE_BIND_RENDER_TARGET | PIPE_BIND_DISPLAY_TARGET |
-                         PIPE_BIND_SCANOUT | PIPE_BIND_SHARED);
+                         PIPE_BIND_SCANOUT);
    }
+
+   if ((usage & PIPE_BIND_SHARED) && has_tex)
+      retval |= PIPE_BIND_SHARED;
 
    /* For ARB_framebuffer_no_attachments: */
    if ((usage & PIPE_BIND_RENDER_TARGET) && (format == PIPE_FORMAT_NONE)) {
