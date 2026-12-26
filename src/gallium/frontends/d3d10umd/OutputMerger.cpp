@@ -703,6 +703,7 @@ translateBlend(Device *pDevice,
 static void
 CreateBlendHandles(struct pipe_context *pipe, BlendState *pBlendState, struct pipe_blend_state *state)
 {
+   state->max_rt = PIPE_MAX_COLOR_BUFS - 1;
    pBlendState->handle = pipe->create_blend_state(pipe, state);
    pBlendState->plain_handle = NULL;
    if (state->alpha_to_coverage) {
@@ -1000,6 +1001,7 @@ SetBlendState(D3D10DDI_HDEVICE hDevice,      // IN
       if (!pDevice->default_blend_state) {
          struct pipe_blend_state default_state;
          memset(&default_state, 0, sizeof default_state);
+         default_state.max_rt = PIPE_MAX_COLOR_BUFS - 1;
 
          for (unsigned i = 0; i < PIPE_MAX_COLOR_BUFS; ++i) {
             default_state.rt[i].rgb_func = PIPE_BLEND_ADD;
@@ -1114,6 +1116,7 @@ BindFramebuffer(Device *pDevice)
    if (fb.forced_samples)
       memset(&fb.zsbuf, 0, sizeof fb.zsbuf);
    pDevice->pipe->set_framebuffer_state(pDevice->pipe, &fb);
+   BindDepthStencilState(pDevice);
 }
 
 
@@ -1313,6 +1316,12 @@ CreateDepthStencilState(
 
    pDepthStencilState->handle =
       pipe->create_depth_stencil_alpha_state(pipe, &state);
+   pDepthStencilState->plain_handle = NULL;
+   if (state.stencil[0].enabled) {
+      memset(state.stencil, 0, sizeof state.stencil);
+      pDepthStencilState->plain_handle =
+         pipe->create_depth_stencil_alpha_state(pipe, &state);
+   }
 }
 
 
@@ -1335,7 +1344,33 @@ DestroyDepthStencilState(D3D10DDI_HDEVICE hDevice,                         // IN
    struct pipe_context *pipe = CastPipeContext(hDevice);
    DepthStencilState *pDepthStencilState = CastDepthStencilState(hDepthStencilState);
 
+   if (CastDevice(hDevice)->bound_depth_stencil == pDepthStencilState)
+      CastDevice(hDevice)->bound_depth_stencil = NULL;
+   if (pDepthStencilState->plain_handle)
+      pipe->delete_depth_stencil_alpha_state(pipe, pDepthStencilState->plain_handle);
    pipe->delete_depth_stencil_alpha_state(pipe, pDepthStencilState->handle);
+}
+
+
+/* The depth and stencil tests pass when no buffer holds their values. */
+void
+BindDepthStencilState(Device *pDevice)
+{
+   const struct pipe_framebuffer_state *fb = &pDevice->fb;
+   const DepthStencilState *pDepthStencilState = pDevice->bound_depth_stencil;
+   void *state;
+
+   if (!fb->zsbuf.texture || fb->forced_samples)
+      state = pDevice->disabled_depth_stencil_state;
+   else if (!pDepthStencilState)
+      state = pDevice->default_depth_stencil_state;
+   else if (pDepthStencilState->plain_handle &&
+            !util_format_has_stencil(util_format_description(fb->zsbuf.format)))
+      state = pDepthStencilState->plain_handle;
+   else
+      state = pDepthStencilState->handle;
+
+   pDevice->pipe->bind_depth_stencil_alpha_state(pDevice->pipe, state);
 }
 
 
@@ -1358,31 +1393,32 @@ SetDepthStencilState(D3D10DDI_HDEVICE hDevice,           // IN
 
    Device *pDevice = CastDevice(hDevice);
    struct pipe_context *pipe = pDevice->pipe;
-   void *state = CastPipeDepthStencilState(hState);
    struct pipe_stencil_ref psr;
 
    /* A NULL D3D state handle enables depth test/write with LESS. */
-   if (!hState.pDrvPrivate) {
-      if (!pDevice->default_depth_stencil_state) {
-         struct pipe_depth_stencil_alpha_state default_state;
-         memset(&default_state, 0, sizeof default_state);
-         default_state.depth_enabled = 1;
-         default_state.depth_writemask = 1;
-         default_state.depth_func = PIPE_FUNC_LESS;
+   if (!hState.pDrvPrivate && !pDevice->default_depth_stencil_state) {
+      struct pipe_depth_stencil_alpha_state default_state;
+      memset(&default_state, 0, sizeof default_state);
+      pDevice->disabled_depth_stencil_state =
+         pipe->create_depth_stencil_alpha_state(pipe, &default_state);
 
-         pDevice->default_depth_stencil_state =
-            pipe->create_depth_stencil_alpha_state(pipe, &default_state);
-         if (!pDevice->default_depth_stencil_state) {
-            SetError(hDevice, E_OUTOFMEMORY);
-            return;
-         }
+      default_state.depth_enabled = 1;
+      default_state.depth_writemask = 1;
+      default_state.depth_func = PIPE_FUNC_LESS;
+
+      pDevice->default_depth_stencil_state =
+         pipe->create_depth_stencil_alpha_state(pipe, &default_state);
+      if (!pDevice->default_depth_stencil_state ||
+          !pDevice->disabled_depth_stencil_state) {
+         SetError(hDevice, E_OUTOFMEMORY);
+         return;
       }
-      state = pDevice->default_depth_stencil_state;
    }
 
    psr.ref_value[0] = StencilRef;
    psr.ref_value[1] = StencilRef;
 
-   pipe->bind_depth_stencil_alpha_state(pipe, state);
+   pDevice->bound_depth_stencil = CastDepthStencilState(hState);
+   BindDepthStencilState(pDevice);
    pipe->set_stencil_ref(pipe, psr);
 }

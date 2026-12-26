@@ -142,4 +142,6 @@ void BindFramebuffer(Device *pDevice);
 
 void BindBlendState(Device *pDevice);
 
+void BindDepthStencilState(Device *pDevice);
+
 #endif   /* OUTPUT_MERGER_H */

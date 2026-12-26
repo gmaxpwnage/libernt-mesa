@@ -760,6 +760,7 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
 
    if (!pDevice->default_blend_state ||
        !pDevice->default_depth_stencil_state ||
+       !pDevice->disabled_depth_stencil_state ||
        !pDevice->default_rasterizer_state ||
        !pDevice->default_sampler_state) {
       DestroyDevice(pCreateData->hDrvDevice);
@@ -1093,6 +1094,10 @@ DestroyDevice(D3D10DDI_HDEVICE hDevice)   // IN
    if (pDevice->default_depth_stencil_state) {
       pipe->delete_depth_stencil_alpha_state(
          pipe, pDevice->default_depth_stencil_state);
+   }
+   if (pDevice->disabled_depth_stencil_state) {
+      pipe->delete_depth_stencil_alpha_state(
+         pipe, pDevice->disabled_depth_stencil_state);
    }
    if (pDevice->default_rasterizer_state)
       pipe->delete_rasterizer_state(pipe, pDevice->default_rasterizer_state);

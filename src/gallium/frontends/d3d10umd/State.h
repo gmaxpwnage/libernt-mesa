@@ -125,6 +125,8 @@ struct Device
    void *default_blend_state;
    BlendState *bound_blend;
    void *default_depth_stencil_state;
+   void *disabled_depth_stencil_state;
+   struct DepthStencilState *bound_depth_stencil;
    void *default_rasterizer_state;
    void *default_rasterizer_variants[D3D10UMD_MAX_STREAMS][2][2][PIPE_MAX_CLIP_PLANES + 1];
    struct pipe_rasterizer_state default_rasterizer_desc;
@@ -399,6 +401,9 @@ CastPipeBlendState(D3D10DDI_HBLENDSTATE hBlendState)
 struct DepthStencilState
 {
    void *handle;
+
+   /* The state without its stencil test, NULL if it has none */
+   void *plain_handle;
 };
 
 
