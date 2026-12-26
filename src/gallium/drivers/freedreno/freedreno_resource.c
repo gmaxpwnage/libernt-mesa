@@ -292,6 +292,38 @@ fd_replace_buffer_storage(struct pipe_context *pctx, struct pipe_resource *pdst,
    fd_screen_unlock(ctx->screen);
 }
 
+#ifdef __LIBERNT__
+/**
+ * Each resource takes over the storage of the next one, and the last one that
+ * of the first.  Nothing may be left to flush that refers to them.
+ */
+void
+fd_resource_rotate_storage(struct pipe_context *pctx,
+                           struct pipe_resource *const *prscs, unsigned count)
+{
+   struct fd_context *ctx = fd_context(pctx);
+   struct fd_screen *screen = ctx->screen;
+
+   fd_context_access_begin(ctx);
+   for (unsigned i = 0; i < count; i++) {
+      struct fd_resource *rsc = fd_resource(prscs[i]);
+
+      assert(!rsc->track->write_batch && !rsc->lrz);
+      assert(!memcmp(&rsc->layout, &fd_resource(prscs[0])->layout, sizeof(rsc->layout)));
+      fd_bc_invalidate_resource(rsc, true);
+      rebind_resource(rsc);
+   }
+   fd_context_access_end(ctx);
+
+   fd_screen_lock(screen);
+   for (unsigned i = 0; i + 1 < count; i++)
+      SWAP(fd_resource(prscs[i])->bo, fd_resource(prscs[i + 1])->bo);
+   for (unsigned i = 0; i < count; i++)
+      fd_resource(prscs[i])->seqno = seqno_next_u16(&screen->rsc_seqno);
+   fd_screen_unlock(screen);
+}
+#endif
+
 static unsigned
 translate_usage(unsigned usage)
 {
@@ -898,7 +930,7 @@ resource_transfer_map(struct pipe_context *pctx, struct pipe_resource *prsc,
           * I think this scenario only comes up with rusticl.
           */
          if (needs_flush && !(usage & TC_TRANSFER_MAP_NO_INVALIDATE) &&
-               !(ctx->flags & PIPE_CONTEXT_COMPUTE_ONLY) &&
+               !(ctx->flags & PIPE_CONTEXT_COMPUTE_ONLY) && !rsc->b.is_shared &&
                fd_try_shadow_resource(ctx, rsc, level, box, DRM_FORMAT_MOD_LINEAR)) {
             needs_flush = busy = false;
             ctx->stats.shadow_uploads++;
@@ -963,7 +995,8 @@ improve_transfer_map_usage(struct fd_context *ctx, struct fd_resource *rsc,
     */
    in_dt
 {
-   if (usage & TC_TRANSFER_MAP_NO_INVALIDATE) {
+   /* The other users of a shared buffer would not see its new storage. */
+   if ((usage & TC_TRANSFER_MAP_NO_INVALIDATE) || rsc->b.is_shared) {
       usage &= ~PIPE_MAP_DISCARD_WHOLE_RESOURCE;
    }
 
@@ -1503,6 +1536,23 @@ fd_resource_create(struct pipe_screen *pscreen,
 }
 
 /**
+ * A resource whose memory is still to come, to learn how much it needs.
+ */
+static struct pipe_resource *
+fd_resource_create_unbacked(struct pipe_screen *pscreen,
+                            const struct pipe_resource *tmpl,
+                            uint64_t *size_required)
+{
+   const uint64_t mod = DRM_FORMAT_MOD_INVALID;
+   uint32_t size = 0;
+   struct pipe_resource *prsc =
+      fd_resource_allocate_and_resolve(pscreen, tmpl, &mod, 1, &size);
+
+   *size_required = size;
+   return prsc;
+}
+
+/**
  * Create a texture from a winsys_handle. The handle is often created in
  * another process by first creating a pipe texture and then calling
  * resource_get_handle.
@@ -1752,6 +1802,13 @@ fd_resource_from_memobj(struct pipe_screen *pscreen,
 
    /* Share the bo with the memory object. */
    fd_resource_set_bo(rsc, fd_bo_ref(memobj->bo));
+   rsc->valid = true;
+
+   /* The other users of the memory don't know about our LRZ buffer. */
+   if (rsc->lrz) {
+      fd_bo_del(rsc->lrz);
+      rsc->lrz = NULL;
+   }
 
    return prsc;
 }
@@ -1798,6 +1855,7 @@ fd_resource_screen_init(struct pipe_screen *pscreen)
     * variant:
     */
    pscreen->resource_create_with_modifiers = fd_resource_create_with_modifiers;
+   pscreen->resource_create_unbacked = fd_resource_create_unbacked;
    pscreen->resource_from_handle = fd_resource_from_handle;
    pscreen->resource_get_handle = fd_resource_get_handle;
    pscreen->resource_get_param = fd_resource_get_param;

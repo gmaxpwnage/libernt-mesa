@@ -353,6 +353,12 @@ void fd_replace_buffer_storage(struct pipe_context *ctx,
                                unsigned num_rebinds,
                                uint32_t rebind_mask,
                                uint32_t delete_buffer_id) in_dt;
+#ifdef __LIBERNT__
+void fd_resource_rotate_storage(struct pipe_context *pctx,
+                                struct pipe_resource *const *prscs,
+                                unsigned count);
+#endif
+
 bool fd_resource_busy(struct pipe_screen *pscreen, struct pipe_resource *prsc,
                       unsigned usage);
 
