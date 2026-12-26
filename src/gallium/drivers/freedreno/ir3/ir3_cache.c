@@ -174,7 +174,6 @@ ir3_cache_invalidate(struct ir3_cache *cache, void *stobj)
           (key->hs == stobj) || (key->gs == stobj)) {
          cache->funcs->destroy_state(cache->data, entry->data);
          _mesa_hash_table_remove(cache->ht, entry);
-         return;
       }
    }
 }
