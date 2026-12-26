@@ -81,6 +81,7 @@ struct Shader
    struct pipe_shader_state state;
    unsigned output_mapping[PIPE_MAX_SHADER_OUTPUTS];
    uint8_t output_slots[D3D10UMD_MAX_STREAMS][D3D10UMD_MAX_STREAM_REGISTERS];
+   uint8_t output_locations[PIPE_MAX_SHADER_OUTPUTS];
    uint8_t rasterized_stream;
    bool position_checked;
    bool writes_position;
@@ -411,14 +412,6 @@ static inline DepthStencilState *
 CastDepthStencilState(D3D10DDI_HDEPTHSTENCILSTATE hDepthStencilState)
 {
    return static_cast<DepthStencilState *>(hDepthStencilState.pDrvPrivate);
-}
-
-
-static inline void *
-CastPipeDepthStencilState(D3D10DDI_HDEPTHSTENCILSTATE hDepthStencilState)
-{
-   DepthStencilState *pDepthStencilState = CastDepthStencilState(hDepthStencilState);
-   return pDepthStencilState ? pDepthStencilState->handle : NULL;
 }
 
 

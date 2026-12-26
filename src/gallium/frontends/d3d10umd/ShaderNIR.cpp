@@ -21,6 +21,7 @@
 
 #include "compiler/nir/nir.h"
 #include "compiler/nir/nir_builder.h"
+#include "compiler/nir/nir_xfb_info.h"
 #include "compiler/spirv/nir_spirv.h"
 #include "util/ralloc.h"
 
@@ -157,7 +158,7 @@ ShaderShouldUseNIR(const UINT *pShaderCode)
    if (!pShaderCode || pShaderCode[1] < 2)
       return false;
 
-#ifdef GALLIUM_LLVMPIPE
+#if defined(GALLIUM_LLVMPIPE) || defined(GALLIUM_FREEDRENO)
    return true;
 #endif
 
@@ -554,7 +555,9 @@ lower_vk_resources_cb(nir_builder *b, nir_instr *instr, void *data)
          }
          base = base - counters->buffers + counters->image_base;
       }
+      /* A store without a format writes all channels of the view. */
       if (nir_intrinsic_has_format(intrin) &&
+          intrin->intrinsic != nir_intrinsic_image_deref_store &&
           nir_intrinsic_format(intrin) == PIPE_FORMAT_NONE) {
          nir_intrinsic_set_format(intrin, fallback_image_format_for_var(var));
       }
@@ -1094,6 +1097,25 @@ ShaderNIRMapOutputs(nir_shader *nir, const struct shader_signatures *signatures,
    }
 }
 
+/* Between two layers the even one is taken. */
+static bool
+round_array_layer_cb(nir_builder *b, nir_tex_instr *tex, void *data)
+{
+   const int index = nir_tex_instr_src_index(tex, nir_tex_src_coord);
+
+   (void)data;
+   if (!tex->is_array || tex->op == nir_texop_lod || index < 0 ||
+       nir_tex_instr_src_type(tex, index) != nir_type_float)
+      return false;
+
+   b->cursor = nir_before_instr(&tex->instr);
+   nir_def *coord = tex->src[index].src.ssa;
+   const unsigned layer = tex->coord_components - 1;
+   nir_def *rounded = nir_fround_even(b, nir_channel(b, coord, layer));
+   nir_src_rewrite(&tex->src[index].src, nir_vector_insert_imm(b, coord, rounded, layer));
+   return true;
+}
+
 nir_shader *
 ShaderNIRFromSpirv(struct pipe_screen *screen,
                    mesa_shader_stage stage,
@@ -1146,6 +1168,13 @@ ShaderNIRFromSpirv(struct pipe_screen *screen,
    NIR_PASS(_, nir, nir_split_per_member_structs);
    NIR_PASS(_, nir, nir_remove_dead_variables,
             nir_var_shader_in | nir_var_shader_out | nir_var_system_value, NULL);
+
+   /* Direct3D has no point size, and its other outputs can already fill all the registers. */
+   nir_variable *point_size = nir_find_variable_with_location(nir, nir_var_shader_out, VARYING_SLOT_PSIZ);
+   if (point_size) {
+      point_size->data.mode = nir_var_shader_temp;
+      nir_fixup_deref_modes(nir);
+   }
 
    if (stage == MESA_SHADER_FRAGMENT) {
       NIR_PASS(_, nir, nir_shader_intrinsics_pass, lower_parameter_cb, nir_metadata_control_flow, NULL);
@@ -1208,6 +1237,7 @@ ShaderNIRFromSpirv(struct pipe_screen *screen,
                   nir_lower_indirect_array_deref_of_vec_store));
    }
 
+   NIR_PASS(_, nir, nir_shader_tex_pass, round_array_layer_cb, nir_metadata_control_flow, NULL);
    nir_lower_tex_options tex_opts = {};
    tex_opts.lower_tg4_offsets = true;
    NIR_PASS(_, nir, nir_lower_tex, &tex_opts);
@@ -1268,6 +1298,10 @@ ShaderNIRFinalize(struct pipe_screen *screen,
                   uint64_t msaa_images_mask,
                   unsigned num_ubos)
 {
+   nir->info.num_ubos = num_ubos;
+   /* The driver may replace the instructions that name the streams. */
+   if (nir->info.stage == MESA_SHADER_GEOMETRY)
+      nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
    if (screen->finalize_nir)
       screen->finalize_nir(screen, nir, true);
 
@@ -1477,14 +1511,19 @@ ShaderCompileNIR(Device *pDevice,
       return false;
 
    ShaderNIRMapOutputs(nir, &signatures, pShader->output_slots);
+   memset(pShader->output_locations, 0xff, sizeof(pShader->output_locations));
+   nir_foreach_shader_out_variable(var, nir) {
+      if (var->data.driver_location < ARRAY_SIZE(pShader->output_locations))
+         pShader->output_locations[var->data.driver_location] = (uint8_t)var->data.location;
+   }
    pShader->rasterized_stream = (uint8_t)streams.rasterized;
    pShader->writes_position = nir_find_variable_with_location(nir, nir_var_shader_out, VARYING_SLOT_POS) != NULL;
    pShader->clip_distances = MIN2(nir->info.clip_distance_array_size, PIPE_MAX_CLIP_PLANES);
    pShader->position_checked = true;
 
+   nir->info.num_ssbos = counter_buffers;
    ShaderNIRFinalize(pDevice->screen, nir, pShader->resources.count, samplers_mask, images_mask,
                      image_buffers_mask, msaa_images_mask, max_ubo_slot_plus_one);
-   nir->info.num_ssbos = counter_buffers;
 
    if (stage == MESA_SHADER_COMPUTE) {
       pShader->cs_block_size[0] = MAX2(nir->info.workgroup_size[0], 1u);
@@ -1497,6 +1536,34 @@ ShaderCompileNIR(Device *pDevice,
    pShader->is_nir = true;
    pShader->nir_template = nir;
    return true;
+}
+
+/* Drivers that compile NIR themselves find the stream output declaration in the shader. */
+static void
+ShaderNIRSetStreamOutput(nir_shader *nir, const Shader *pShader, const struct pipe_stream_output_info *so_info)
+{
+   nir_xfb_info *xfb = static_cast<nir_xfb_info *>(rzalloc_size(nir, nir_xfb_info_size(so_info->num_outputs)));
+
+   /* A stream without a declaration still counts its primitives. */
+   xfb->streams_written = nir->info.stage == MESA_SHADER_GEOMETRY ? nir->info.gs.active_stream_mask : 1;
+   for (unsigned i = 0; i < so_info->num_outputs; ++i) {
+      const struct pipe_stream_output &source = so_info->output[i];
+
+      if (source.register_index >= ARRAY_SIZE(pShader->output_locations) ||
+          pShader->output_locations[source.register_index] == 0xff)
+         continue;
+
+      nir_xfb_output_info &output = xfb->outputs[xfb->output_count++];
+      output.buffer = source.output_buffer;
+      output.offset = source.dst_offset * sizeof(uint32_t);
+      output.location = pShader->output_locations[source.register_index];
+      output.component_offset = source.start_component;
+      output.component_mask = BITFIELD_RANGE(source.start_component, source.num_components);
+      xfb->buffers[source.output_buffer].stride = so_info->stride[source.output_buffer] * sizeof(uint32_t);
+      xfb->buffers_written |= BITFIELD_BIT(source.output_buffer);
+      xfb->buffer_to_stream[source.output_buffer] = source.stream;
+   }
+   nir->xfb_info = xfb;
 }
 
 void *
@@ -1532,8 +1599,11 @@ ShaderCreatePipeStateFromNIR(Device *pDevice,
    struct pipe_shader_state state = {};
    state.type = PIPE_SHADER_IR_NIR;
    state.ir.nir = cloned;
-   if (so_info)
+   if (so_info) {
       state.stream_output = *so_info;
+      if (so_info->num_outputs)
+         ShaderNIRSetStreamOutput(cloned, pShader, so_info);
+   }
 
    switch (pShader->type) {
    case MESA_SHADER_VERTEX:

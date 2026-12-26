@@ -885,7 +885,7 @@ MapPlanes(D3D10DDI_HDEVICE hDevice, Resource *pResource, UINT SubResource, unsig
 
    pMappedSubResource->pData = map->data;
    pMappedSubResource->RowPitch = pitch;
-   pMappedSubResource->DepthPitch = pitch * luma->height;
+   pMappedSubResource->DepthPitch = pitch * luma->height * 3 / 2;
 }
 
 
@@ -1019,11 +1019,17 @@ ResourceMap(D3D10DDI_HDEVICE hDevice,                                // IN
       }
    }
 
+   const struct pipe_transfer *transfer = pResource->transfers[SubResource];
+
    pMappedSubResource->pData = map;
-   pMappedSubResource->RowPitch = pResource->transfers[SubResource]->stride;
-   pMappedSubResource->DepthPitch = pResource->buffer
-      ? pResource->transfers[SubResource]->stride
-      : pResource->transfers[SubResource]->layer_stride;
+   pMappedSubResource->RowPitch = transfer->stride;
+   if (pResource->buffer)
+      pMappedSubResource->DepthPitch = transfer->stride;
+   else if (resource->target == PIPE_TEXTURE_3D)
+      pMappedSubResource->DepthPitch = transfer->layer_stride;
+   else
+      pMappedSubResource->DepthPitch =
+         transfer->stride * util_format_get_nblocksy(resource->format, box.height);
 }
 
 

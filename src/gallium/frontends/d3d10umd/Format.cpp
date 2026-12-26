@@ -331,7 +331,7 @@ DepthStencilSamplerViewSwizzle(struct pipe_resource *resource,
              view_format == DXGI_FORMAT_X32_TYPELESS_G8X24_UINT;
    if (swizzle == PIPE_SWIZZLE_W)
       return PIPE_SWIZZLE_1;
-   return swizzle == (stencil ? PIPE_SWIZZLE_Y : PIPE_SWIZZLE_X) ? swizzle : PIPE_SWIZZLE_0;
+   return swizzle == (stencil ? PIPE_SWIZZLE_Y : PIPE_SWIZZLE_X) ? PIPE_SWIZZLE_X : PIPE_SWIZZLE_0;
 }
 
 
@@ -466,6 +466,9 @@ FormatTranslateSupported(struct pipe_screen *screen,
    if (Format == DXGI_FORMAT_B8G8R8X8_TYPELESS)
       bind &= ~PIPE_BIND_SHADER_IMAGE;
 
+   if (target != PIPE_BUFFER)
+      bind &= ~PIPE_BIND_SHADER_BUFFER;
+
    if (format != PIPE_FORMAT_NONE &&
        screen->is_format_supported(screen, format, target,
                                    sample_count, sample_count, bind))
@@ -497,6 +500,18 @@ FormatTranslateSupported(struct pipe_screen *screen,
                                          sample_count, sample_count, bind))
             return format;
       }
+   }
+
+   /* Some drivers sample formats of three channels from linear textures only. */
+   if (!depth && target != PIPE_BUFFER && (bind & PIPE_BIND_SAMPLER_VIEW)) {
+      format = FormatTypelessStorage(Format, 0);
+      if (format == PIPE_FORMAT_NONE)
+         format = FormatTranslate(Format, depth);
+      if (format != PIPE_FORMAT_NONE &&
+          screen->is_format_supported(screen, format, target,
+                                      sample_count, sample_count,
+                                      bind | PIPE_BIND_SAMPLER_VIEW_SUBOPTIMAL))
+         return format;
    }
 
    return PIPE_FORMAT_NONE;
