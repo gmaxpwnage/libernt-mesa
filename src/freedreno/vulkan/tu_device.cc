@@ -328,6 +328,7 @@ get_device_extensions(const struct tu_physical_device *device,
       .EXT_descriptor_buffer = true,
       .EXT_descriptor_indexing = true,
       .EXT_device_address_binding_report = true,
+      .EXT_device_generated_commands = device->info->chip == 6,
       .EXT_device_memory_report = true,
 #ifdef VK_USE_PLATFORM_DISPLAY_KHR
       .EXT_display_control = true,
@@ -701,6 +702,10 @@ tu_get_features(struct tu_physical_device *pdevice,
 
    /* VK_EXT_depth_clip_enable */
    features->depthClipEnable = true;
+
+   /* VK_EXT_device_generated_commands */
+   features->deviceGeneratedCommands = pdevice->info->chip == 6;
+   features->dynamicGeneratedPipelineLayout = pdevice->info->chip == 6;
 
    /* VK_EXT_descriptor_buffer */
    features->descriptorBuffer = true;
@@ -1455,6 +1460,17 @@ tu_get_properties(struct tu_physical_device *pdevice,
 
    /* VK_EXT_extended_dynamic_state3 */
    props->dynamicPrimitiveTopologyUnrestricted = true;
+
+   /* VK_EXT_device_generated_commands */
+   props->maxIndirectSequenceCount = 1 << 20;
+   props->maxIndirectCommandsTokenCount = 128;
+   props->maxIndirectCommandsTokenOffset = 2047;
+   props->maxIndirectCommandsIndirectStride = 2048;
+   props->supportedIndirectCommandsInputModes =
+      VK_INDIRECT_COMMANDS_INPUT_MODE_DXGI_INDEX_BUFFER_EXT;
+   props->supportedIndirectCommandsShaderStages =
+      VK_SHADER_STAGE_ALL_GRAPHICS | VK_SHADER_STAGE_COMPUTE_BIT;
+   props->deviceGeneratedCommandsTransformFeedback = true;
 
    /* VK_EXT_descriptor_buffer */
    props->combinedImageSamplerDescriptorSingleArray = true;

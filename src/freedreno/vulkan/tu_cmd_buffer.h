@@ -633,6 +633,9 @@ struct tu_cmd_state
    uint32_t total_renderpasses;
    uint32_t total_dispatches;
 
+   /* The last dispatch may have loaded its size from memory. */
+   bool last_dispatch_indirect;
+
    unsigned tile_render_pass_count;
    bool renderpass_cb_disabled;
 };

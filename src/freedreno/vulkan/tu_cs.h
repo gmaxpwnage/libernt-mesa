@@ -251,6 +251,9 @@ tu_cs_reset(struct tu_cs *cs);
 VkResult
 tu_cs_add_entries(struct tu_cs *cs, struct tu_cs *target);
 
+VkResult
+tu_cs_add_sub_stream(struct tu_cs *cs, const struct tu_cs_entry *entry);
+
 /**
  * Get the size of the command packets emitted since the last call to
  * tu_cs_add_entry.

@@ -276,6 +276,25 @@ tu_cs_add_entries(struct tu_cs *cs, struct tu_cs *target)
 }
 
 /**
+ * Add an entry of a sub-stream to \a cs. The CP fetches an IB only when it
+ * runs it, so commands before the sub-stream may still write to it.
+ */
+VkResult
+tu_cs_add_sub_stream(struct tu_cs *cs, const struct tu_cs_entry *entry)
+{
+   assert(cs->mode == TU_CS_MODE_GROW);
+
+   if (!tu_cs_is_empty(cs))
+      tu_cs_add_entry(cs);
+
+   VkResult result = tu_cs_reserve_entry(cs);
+   if (result == VK_SUCCESS)
+      cs->entries[cs->entry_count++] = *entry;
+
+   return result;
+}
+
+/**
  * Begin (or continue) command packet emission.  This does nothing but sanity
  * checks currently.  \a cs must not be in TU_CS_MODE_SUB_STREAM mode.
  */

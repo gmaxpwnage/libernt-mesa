@@ -10,6 +10,7 @@
 #include "tu_cmd_buffer.h"
 
 #include "vk_common_entrypoints.h"
+#include "vk_device_generated_commands.h"
 #include "vk_log.h"
 #include "vk_render_pass.h"
 #include "vk_util.h"
@@ -5853,10 +5854,12 @@ vk2tu_access(VkAccessFlags2 flags, VkAccessFlags3KHR flags2,
 
    if (gfx_read_access(flags, stages,
                        VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT |
+                       VK_ACCESS_2_COMMAND_PREPROCESS_READ_BIT_EXT |
                        VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT |
                        VK_ACCESS_2_TRANSFORM_FEEDBACK_COUNTER_READ_BIT_EXT |
                        VK_ACCESS_2_HOST_READ_BIT,
                        VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT |
+                       VK_PIPELINE_STAGE_2_COMMAND_PREPROCESS_BIT_EXT |
                        VK_PIPELINE_STAGE_2_CONDITIONAL_RENDERING_BIT_EXT |
                        VK_PIPELINE_STAGE_2_TRANSFORM_FEEDBACK_BIT_EXT |
                        VK_PIPELINE_STAGE_2_HOST_BIT))
@@ -6107,6 +6110,7 @@ vk2tu_single_stage(struct tu_device *dev,
     * comparisons, then this will have to be dealt with.
     */
    if (vk_stage == VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT ||
+       vk_stage == VK_PIPELINE_STAGE_2_COMMAND_PREPROCESS_BIT_EXT ||
        vk_stage == VK_PIPELINE_STAGE_2_CONDITIONAL_RENDERING_BIT_EXT ||
        vk_stage == VK_PIPELINE_STAGE_2_FRAGMENT_DENSITY_PROCESS_BIT_EXT)
       return TU_STAGE_BV_CP;
@@ -6574,6 +6578,7 @@ tu_CmdExecuteCommands(VkCommandBuffer commandBuffer,
 
          cmd->state.total_renderpasses += secondary->state.total_renderpasses;
          cmd->state.total_dispatches += secondary->state.total_dispatches;
+         cmd->state.last_dispatch_indirect |= secondary->state.last_dispatch_indirect;
       }
 
       cmd->state.index_size = secondary->state.index_size; /* for restart index update */
@@ -7589,12 +7594,38 @@ tu6_user_consts_size(const struct tu_const_state *const_state,
    return dwords;
 }
 
+/* Where a draw state holds push constants */
+struct tu_push_constant_copies
+{
+   uint32_t count;
+   struct
+   {
+      uint64_t iova;
+      uint32_t lo_dwords;
+      uint32_t dwords;
+   } copies[MESA_SHADER_COMPUTE + 1];
+};
+
+static void
+tu_add_push_constant_copy(struct tu_push_constant_copies *copies,
+                          const struct tu_cs *cs,
+                          const struct tu_push_constant_range *range)
+{
+   if (!copies)
+      return;
+
+   copies->copies[copies->count].iova = tu_cs_get_cur_iova(cs);
+   copies->copies[copies->count].lo_dwords = range->lo_dwords;
+   copies->copies[copies->count++].dwords = range->dwords;
+}
+
 static void
 tu6_emit_per_stage_push_consts(struct tu_cs *cs,
                                const struct tu_const_state *const_state,
                                const struct ir3_const_state *ir_const_state,
                                mesa_shader_stage type,
-                               uint32_t *push_constants)
+                               uint32_t *push_constants,
+                               struct tu_push_constant_copies *copies)
 {
    if (const_state->push_consts.type == IR3_PUSH_CONSTS_PER_STAGE) {
       unsigned num_units = const_state->push_consts.dwords;
@@ -7612,6 +7643,8 @@ tu6_emit_per_stage_push_consts(struct tu_cs *cs,
             CP_LOAD_STATE6_0_NUM_UNIT(num_units / 4));
       tu_cs_emit(cs, 0);
       tu_cs_emit(cs, 0);
+
+      tu_add_push_constant_copy(copies, cs, &const_state->push_consts);
 
       unsigned lo = const_state->push_consts.lo_dwords;
       for (unsigned i = 0; i < num_units; i++)
@@ -7715,7 +7748,8 @@ static void
 tu6_emit_shared_consts(struct tu_cs *cs,
                        const struct tu_push_constant_range *shared_consts,
                        uint32_t *push_constants,
-                       bool compute)
+                       bool compute,
+                       struct tu_push_constant_copies *copies)
 {
    if (shared_consts->dwords > 0) {
       /* Offset and num_units for shared consts are in units of dwords. */
@@ -7734,6 +7768,8 @@ tu6_emit_shared_consts(struct tu_cs *cs,
       tu_cs_emit(cs, 0);
       tu_cs_emit(cs, 0);
 
+      tu_add_push_constant_copy(copies, cs, shared_consts);
+
       for (unsigned i = 0; i < num_units; i++)
          tu_cs_emit(cs, push_constants[i + offset]);
    }
@@ -7744,10 +7780,12 @@ static void
 tu7_emit_shared_preamble_consts(
    struct tu_cs *cs,
    const struct tu_push_constant_range *shared_consts,
-   uint32_t *push_constants)
+   uint32_t *push_constants,
+   struct tu_push_constant_copies *copies)
 {
    tu_cs_emit_pkt4(cs, SP_SHARED_CONSTANT_GFX_REG(CHIP, shared_consts->lo_dwords).reg,
                    shared_consts->dwords);
+   tu_add_push_constant_copy(copies, cs, shared_consts);
    tu_cs_emit_array(cs, push_constants + shared_consts->lo_dwords,
                     shared_consts->dwords);
 }
@@ -7878,7 +7916,8 @@ tu_emit_bindless_base_addresses(struct tu_cs *cs,
 
 template <chip CHIP>
 static struct tu_draw_state
-tu_emit_consts(struct tu_cmd_buffer *cmd, bool compute)
+tu_emit_consts(struct tu_cmd_buffer *cmd, bool compute,
+               struct tu_push_constant_copies *copies = NULL)
 {
    uint32_t dwords = 0;
    const struct tu_push_constant_range *shared_consts =
@@ -7894,16 +7933,16 @@ tu_emit_consts(struct tu_cmd_buffer *cmd, bool compute)
    tu_cs_begin_sub_stream(&cmd->sub_cs, dwords, &cs);
 
    if (shared_consts->type == IR3_PUSH_CONSTS_SHARED) {
-      tu6_emit_shared_consts(&cs, shared_consts, cmd->push_constants, compute);
+      tu6_emit_shared_consts(&cs, shared_consts, cmd->push_constants, compute, copies);
    } else if (shared_consts->type == IR3_PUSH_CONSTS_SHARED_PREAMBLE) {
-      tu7_emit_shared_preamble_consts<CHIP>(&cs, shared_consts, cmd->push_constants);
+      tu7_emit_shared_preamble_consts<CHIP>(&cs, shared_consts, cmd->push_constants, copies);
    }
 
    if (compute) {
       tu6_emit_per_stage_push_consts(
          &cs, &cmd->state.shaders[MESA_SHADER_COMPUTE]->const_state,
          cmd->state.shaders[MESA_SHADER_COMPUTE]->variant->const_state,
-         MESA_SHADER_COMPUTE, cmd->push_constants);
+         MESA_SHADER_COMPUTE, cmd->push_constants, copies);
       tu_emit_inline_ubo(
          &cs, &cmd->state.shaders[MESA_SHADER_COMPUTE]->const_state,
          cmd->state.shaders[MESA_SHADER_COMPUTE]->variant->const_state,
@@ -7924,7 +7963,7 @@ tu_emit_consts(struct tu_cmd_buffer *cmd, bool compute)
          tu6_emit_per_stage_push_consts(&cs, &link->tu_const_state,
                                         &link->const_state,
                                         (mesa_shader_stage) type,
-                                        cmd->push_constants);
+                                        cmd->push_constants, copies);
          tu_emit_inline_ubo(&cs, &link->tu_const_state,
                             &link->const_state, link->constlen,
                             (mesa_shader_stage) type, descriptors);
@@ -8532,9 +8571,6 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
    }
 
    uint32_t dirty = cmd->state.dirty;
-   if (!dynamic_draw_state_dirty && !(dirty & ~TU_CMD_DIRTY_COMPUTE_DESC_SETS))
-      return VK_SUCCESS;
-
    struct tu_tess_params *tess_params = &cmd->state.tess_params;
    if ((dirty & TU_CMD_DIRTY_TESS_PARAMS) ||
        BITSET_TEST(cmd->vk.dynamic_graphics_state.dirty,
@@ -9292,6 +9328,11 @@ struct tu_dispatch_info
     * Indirect compute parameters resource.
     */
    VkDeviceAddress indirect;
+
+   /**
+    * Constants to use in place of those of the command buffer.
+    */
+   const struct tu_draw_state *consts;
 };
 
 static inline struct ir3_driver_params_cs
@@ -9428,6 +9469,30 @@ tu_emit_compute_driver_params(struct tu_cmd_buffer *cmd,
 
          assert(num_consts <= dword_sizeof(driver_params));
 
+         /* The size of an indirect dispatch without any groups is still
+          * pending and would replace constants written here. Another load from
+          * memory comes after it.
+          */
+         if (cmd->state.last_dispatch_indirect) {
+            struct tu_cs_memory consts;
+            uint32_t consts_vec4 = DIV_ROUND_UP(num_consts, 4);
+            VkResult result = tu_cs_alloc(&cmd->sub_cs, consts_vec4, 4, &consts);
+            if (result != VK_SUCCESS) {
+               vk_command_buffer_set_error(&cmd->vk, result);
+               return;
+            }
+            memcpy(consts.map, &driver_params, num_consts * sizeof(uint32_t));
+
+            tu_cs_emit_pkt7(cs, tu6_stage2opcode(type), 3);
+            tu_cs_emit(cs, CP_LOAD_STATE6_0_DST_OFF(offset) |
+                       CP_LOAD_STATE6_0_STATE_TYPE(ST6_CONSTANTS) |
+                       CP_LOAD_STATE6_0_STATE_SRC(SS6_INDIRECT) |
+                       CP_LOAD_STATE6_0_STATE_BLOCK(tu6_stage2shadersb(type)) |
+                       CP_LOAD_STATE6_0_NUM_UNIT(num_consts / 4));
+            tu_cs_emit_qw(cs, consts.iova);
+            return;
+         }
+
          /* push constants */
          tu_cs_emit_pkt7(cs, tu6_stage2opcode(type), 3 + num_consts);
          tu_cs_emit(cs, CP_LOAD_STATE6_0_DST_OFF(offset) |
@@ -9553,7 +9618,7 @@ tu_dispatch(struct tu_cmd_buffer *cmd,
    tu_emit_cache_flush<CHIP>(cmd);
 
    /* note: no reason to have this in a separate IB */
-   tu_cs_emit_state_ib(cs, tu_emit_consts<CHIP>(cmd, true));
+   tu_cs_emit_state_ib(cs, info->consts ? *info->consts : tu_emit_consts<CHIP>(cmd, true));
 
    tu_emit_compute_driver_params<CHIP>(cmd, cs, info);
 
@@ -9788,6 +9853,7 @@ tu_dispatch(struct tu_cmd_buffer *cmd,
    }
 
    cmd->state.total_dispatches++;
+   cmd->state.last_dispatch_indirect = info->indirect;
 }
 
 template <chip CHIP>
@@ -10440,4 +10506,505 @@ tu_flush_buffer_write_cp(VkCommandBuffer commandBuffer)
 
    struct tu_cache_state *cache = &cmd->state.cache;
    tu_flush_for_access(cache, TU_ACCESS_CP_WRITE, (enum tu_cmd_access_mask)0);
+}
+
+/* VK_EXT_device_generated_commands
+ *
+ * The most sequences that can run are known here, so every one gets draw
+ * states and a draw of its own. The CP copies the values that come from the
+ * indirect buffer into them before it runs them. Draw and dispatch parameters
+ * are read from the indirect buffer directly.
+ */
+
+VK_DEFINE_NONDISP_HANDLE_CASTS(vk_indirect_command_layout, base,
+                               VkIndirectCommandsLayoutEXT,
+                               VK_OBJECT_TYPE_INDIRECT_COMMANDS_LAYOUT_EXT)
+
+#define TU_DGC_BATCH_SEQUENCES 256
+
+VKAPI_ATTR VkResult VKAPI_CALL
+tu_CreateIndirectCommandsLayoutEXT(
+   VkDevice _device,
+   const VkIndirectCommandsLayoutCreateInfoEXT *pCreateInfo,
+   const VkAllocationCallbacks *pAllocator,
+   VkIndirectCommandsLayoutEXT *pIndirectCommandsLayout)
+{
+   VK_FROM_HANDLE(tu_device, device, _device);
+   struct vk_indirect_command_layout *layout =
+      (struct vk_indirect_command_layout *) vk_indirect_command_layout_create(
+         &device->vk, pCreateInfo, pAllocator, sizeof(*layout));
+
+   if (!layout)
+      return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+
+   *pIndirectCommandsLayout = vk_indirect_command_layout_to_handle(layout);
+   return VK_SUCCESS;
+}
+
+VKAPI_ATTR void VKAPI_CALL
+tu_DestroyIndirectCommandsLayoutEXT(
+   VkDevice _device,
+   VkIndirectCommandsLayoutEXT indirectCommandsLayout,
+   const VkAllocationCallbacks *pAllocator)
+{
+   VK_FROM_HANDLE(tu_device, device, _device);
+   VK_FROM_HANDLE(vk_indirect_command_layout, layout, indirectCommandsLayout);
+
+   if (layout)
+      vk_indirect_command_layout_destroy(&device->vk, pAllocator, layout);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+tu_GetGeneratedCommandsMemoryRequirementsEXT(
+   VkDevice _device,
+   const VkGeneratedCommandsMemoryRequirementsInfoEXT *pInfo,
+   VkMemoryRequirements2 *pMemoryRequirements)
+{
+   VK_FROM_HANDLE(tu_device, device, _device);
+
+   pMemoryRequirements->memoryRequirements = (VkMemoryRequirements) {
+      .size = 0,
+      .alignment = 4,
+      .memoryTypeBits = (1u << device->physical_device->memory.type_count) - 1,
+   };
+}
+
+VKAPI_ATTR void VKAPI_CALL
+tu_CmdPreprocessGeneratedCommandsEXT(
+   VkCommandBuffer commandBuffer,
+   const VkGeneratedCommandsInfoEXT *pGeneratedCommandsInfo,
+   VkCommandBuffer stateCommandBuffer)
+{
+   /* Everything is done when the commands are executed. */
+}
+
+static void
+tu_dgc_copy(struct tu_cs *cs, uint64_t dst, uint64_t src, uint32_t dwords)
+{
+   for (uint32_t i = 0; i < dwords; i++) {
+      tu_cs_emit_pkt7(cs, CP_MEM_TO_MEM, 5);
+      tu_cs_emit(cs, 0);
+      tu_cs_emit_qw(cs, dst + i * 4);
+      tu_cs_emit_qw(cs, src + i * 4);
+   }
+}
+
+static struct tu_draw_state
+tu_dgc_emit_consts(struct tu_cmd_buffer *cmd,
+                   struct tu_cs *cs,
+                   const struct vk_indirect_command_layout *layout,
+                   bool compute,
+                   uint32_t sequence,
+                   uint64_t src)
+{
+   const struct vk_indirect_command_push_constant_layout *si = &layout->si_layout;
+   struct tu_push_constant_copies copies = {};
+   uint32_t saved = 0;
+
+   if (si->size_B) {
+      saved = cmd->push_constants[si->dst_offset_B / 4];
+      cmd->push_constants[si->dst_offset_B / 4] = sequence;
+   }
+
+   struct tu_draw_state state = tu_emit_consts<A6XX>(cmd, compute, &copies);
+
+   if (si->size_B)
+      cmd->push_constants[si->dst_offset_B / 4] = saved;
+
+   for (uint32_t i = 0; i < copies.count; i++) {
+      const uint32_t begin = copies.copies[i].lo_dwords;
+      const uint32_t end = begin + copies.copies[i].dwords;
+
+      for (uint32_t j = 0; j < layout->n_pc_layouts; j++) {
+         const uint32_t token = layout->pc_layouts[j].dst_offset_B / 4;
+         const uint32_t first = MAX2(begin, token);
+         const uint32_t last =
+            MIN2(end, token + layout->pc_layouts[j].size_B / 4);
+
+         if (first < last) {
+            tu_dgc_copy(cs, copies.copies[i].iova + (first - begin) * 4,
+                        src + layout->pc_layouts[j].src_offset_B +
+                           (first - token) * 4,
+                        last - first);
+         }
+      }
+   }
+
+   return state;
+}
+
+static struct tu_draw_state
+tu_dgc_emit_vertex_buffers(struct tu_cmd_buffer *cmd,
+                           struct tu_cs *cs,
+                           const struct vk_indirect_command_layout *layout,
+                           uint64_t src)
+{
+   const uint32_t count = MAX2(cmd->state.max_vbs_bound,
+                               util_last_bit(layout->vertex_bindings));
+   struct tu_cs state_cs;
+   struct tu_draw_state state =
+      tu_cs_draw_state(&cmd->sub_cs, &state_cs, 4 * count);
+
+   for (uint32_t i = 0; i < count; i++) {
+      tu_cs_emit_regs(&state_cs,
+                      A6XX_VFD_VERTEX_BUFFER_BASE(i, .qword = cmd->state.vb[i].base),
+                      A6XX_VFD_VERTEX_BUFFER_SIZE(i, cmd->state.vb[i].size));
+   }
+
+   for (uint32_t i = 0; i < layout->n_vb_layouts; i++) {
+      tu_dgc_copy(cs, state.iova + (4 * layout->vb_layouts[i].binding + 1) * 4,
+                  src + layout->vb_layouts[i].src_offset_B, 3);
+   }
+
+   return state;
+}
+
+static struct tu_draw_state
+tu_dgc_emit_vertex_strides(struct tu_cmd_buffer *cmd,
+                           struct tu_cs *cs,
+                           const struct vk_indirect_command_layout *layout,
+                           uint64_t src)
+{
+   const uint32_t count =
+      MAX2(util_last_bit(cmd->vk.dynamic_graphics_state.vi_bindings_valid),
+           util_last_bit(layout->vertex_bindings));
+   struct tu_cs state_cs;
+   struct tu_draw_state state =
+      tu_cs_draw_state(&cmd->sub_cs, &state_cs, 2 * count);
+
+   for (uint32_t i = 0; i < count; i++) {
+      tu_cs_emit_regs(&state_cs, A6XX_VFD_VERTEX_BUFFER_STRIDE(i,
+         .vfd_vertex_buffer_stride =
+            cmd->vk.dynamic_graphics_state.vi_binding_strides[i]));
+   }
+
+   for (uint32_t i = 0; i < layout->n_vb_layouts; i++) {
+      tu_dgc_copy(cs, state.iova + (2 * layout->vb_layouts[i].binding + 1) * 4,
+                  src + layout->vb_layouts[i].src_offset_B +
+                     offsetof(VkBindVertexBufferIndirectCommandEXT, stride), 1);
+   }
+
+   return state;
+}
+
+/* Runs the following dwords if the value at iova is not above ref. */
+static void
+tu_dgc_cond_exec(struct tu_cs *cs, uint64_t one_iova, uint64_t iova,
+                 uint32_t ref, uint32_t dwords)
+{
+   tu_cs_emit_pkt7(cs, CP_COND_EXEC, 6);
+   tu_cs_emit_qw(cs, one_iova);
+   tu_cs_emit_qw(cs, iova);
+   tu_cs_emit(cs, ref);
+   tu_cs_emit(cs, dwords);
+}
+
+/* Skips everything up to tu_dgc_end_sequence if the count is not above the
+ * number of the sequence. The CP compares the difference with 2^31, therefore
+ * the check applies only to counts below that.
+ */
+static uint32_t *
+tu_dgc_begin_sequence(struct tu_cs *cs, uint64_t one_iova, uint64_t count_iova,
+                      uint32_t sequence)
+{
+   if (!count_iova)
+      return NULL;
+
+   tu_dgc_cond_exec(cs, one_iova, count_iova, INT32_MAX, 8);
+   tu_dgc_cond_exec(cs, one_iova, count_iova, sequence, 1);
+   tu_cs_emit_pkt7(cs, CP_NOP, 0);
+   return cs->cur - 1;
+}
+
+static void
+tu_dgc_end_sequence(struct tu_cs *cs, uint32_t *skip)
+{
+   if (skip)
+      *skip = pm4_pkt7_hdr(CP_NOP, cs->cur - skip - 1);
+}
+
+/* Emits a draw and returns the address of its index buffer address. */
+static uint64_t
+tu_dgc_emit_draw(struct tu_cmd_buffer *cmd, struct tu_cs *cs, bool indexed,
+                 uint32_t initiator, uint64_t src)
+{
+   uint64_t index_iova = 0;
+
+   tu_cs_emit_pkt7(cs, CP_DRAW_INDIRECT_MULTI, indexed ? 9 : 6);
+   tu_cs_emit(cs, initiator);
+   tu_cs_emit(cs, A6XX_CP_DRAW_INDIRECT_MULTI_1_OPCODE(
+                     indexed ? INDIRECT_OP_INDEXED : INDIRECT_OP_NORMAL) |
+                  A6XX_CP_DRAW_INDIRECT_MULTI_1_DST_OFF(vs_params_offset(cmd)));
+   tu_cs_emit(cs, 1);
+   if (indexed) {
+      index_iova = tu_cs_get_cur_iova(cs);
+      tu_cs_emit_qw(cs, cmd->state.index_va);
+      tu_cs_emit(cs, cmd->state.max_index_count);
+   }
+   tu_cs_emit_qw(cs, src);
+   tu_cs_emit(cs, 0);
+
+   return index_iova;
+}
+
+/* The type of the indices is only known to the CP, so there is a draw for
+ * each of the two and the CP skips the other one.
+ */
+static void
+tu_dgc_emit_index_buffer_draw(struct tu_cmd_buffer *cmd,
+                              struct tu_cs *cs,
+                              struct tu_cs *draw_cs,
+                              uint64_t one_iova,
+                              uint64_t index_src,
+                              uint64_t draw_src)
+{
+   const uint64_t size_src =
+      index_src + offsetof(VkBindIndexBufferIndirectCommandEXT, size);
+   const uint64_t type_src =
+      index_src + offsetof(VkBindIndexBufferIndirectCommandEXT, indexType);
+   const uint32_t initiator = tu_draw_initiator(cmd, DI_SRC_SEL_DMA) &
+                              ~CP_DRAW_INDX_OFFSET_0_INDEX_SIZE__MASK;
+   const uint32_t draw_dwords = 2 + 10;
+   uint64_t iova[2];
+
+   /* DXGI_FORMAT_R32_UINT is 42, DXGI_FORMAT_R16_UINT is 57. */
+   const uint32_t ref = 50;
+
+   tu_dgc_cond_exec(draw_cs, one_iova, type_src, ref, 1);
+   tu_cs_emit_pkt7(draw_cs, CP_NOP, draw_dwords);
+   tu_cs_emit_regs(draw_cs, PC_RESTART_INDEX(A6XX, UINT16_MAX));
+   iova[0] = tu_dgc_emit_draw(cmd, draw_cs, true, initiator |
+      CP_DRAW_INDX_OFFSET_0_INDEX_SIZE(INDEX4_SIZE_16_BIT), draw_src);
+
+   tu_dgc_cond_exec(draw_cs, one_iova, type_src, ref, draw_dwords);
+   tu_cs_emit_regs(draw_cs, PC_RESTART_INDEX(A6XX, UINT32_MAX));
+   iova[1] = tu_dgc_emit_draw(cmd, draw_cs, true, initiator |
+      CP_DRAW_INDX_OFFSET_0_INDEX_SIZE(INDEX4_SIZE_32_BIT), draw_src);
+
+   /* The buffer has a size in bytes, the draw a number of indices. */
+   tu_cs_emit_pkt7(cs, CP_MEM_TO_REG, 3);
+   tu_cs_emit(cs, CP_MEM_TO_REG_0_REG(tu_scratch_reg<A6XX>(0).reg) |
+                  CP_MEM_TO_REG_0_UNK31 | CP_MEM_TO_REG_0_CNT(1));
+   tu_cs_emit_qw(cs, size_src);
+
+   for (uint32_t i = 0; i < 2; i++) {
+      tu_dgc_copy(cs, iova[i], index_src, 2);
+
+      tu_cs_emit_pkt7(cs, CP_REG_RMW, 3);
+      tu_cs_emit(cs, CP_REG_RMW_0_DST_REG(tu_scratch_reg<A6XX>(0).reg) |
+                     CP_REG_RMW_0_ROTATE(31));
+      tu_cs_emit(cs, ~1u);
+      tu_cs_emit(cs, 0);
+
+      tu_cs_emit_pkt7(cs, CP_REG_TO_MEM, 3);
+      tu_cs_emit(cs, CP_REG_TO_MEM_0_REG(tu_scratch_reg<A6XX>(0).reg) |
+                     CP_REG_TO_MEM_0_CNT(1));
+      tu_cs_emit_qw(cs, iova[i] + 8);
+   }
+}
+
+/* The commands that follow are fetched ahead of the waits, while the copies
+ * still write to them. Padding keeps them out of reach: 16 dwords are not
+ * enough on a615, 48 are.
+ */
+#define TU_DGC_WAIT_PADDING 192
+
+static void
+tu_dgc_wait_for_copies(struct tu_cs *cs)
+{
+   tu_cs_emit_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
+   tu_cs_emit_pkt7(cs, CP_WAIT_FOR_ME, 0);
+   tu_cs_emit_pkt7(cs, CP_NOP, TU_DGC_WAIT_PADDING);
+   for (unsigned i = 0; i < TU_DGC_WAIT_PADDING; i++)
+      tu_cs_emit(cs, 0);
+}
+
+static void
+tu_dgc_draw(struct tu_cmd_buffer *cmd,
+            const struct vk_indirect_command_layout *layout,
+            const VkGeneratedCommandsInfoEXT *info,
+            uint64_t one_iova)
+{
+   const bool indexed = layout->dgc_info & BITFIELD_BIT(MESA_VK_DGC_DRAW_INDEXED);
+   const bool index_buffer = layout->dgc_info & BITFIELD_BIT(MESA_VK_DGC_IB);
+   const bool consts = layout->dgc_info & (BITFIELD_BIT(MESA_VK_DGC_PC) |
+                                           BITFIELD_BIT(MESA_VK_DGC_SI));
+   const bool vbs = layout->dgc_info & BITFIELD_BIT(MESA_VK_DGC_VB);
+   const bool strides = vbs && !(cmd->state.pipeline_draw_states &
+                                 BIT(TU_DYNAMIC_STATE_VB_STRIDE));
+   const uint32_t state_count = consts + vbs + strides;
+   struct tu_cs *cs = &cmd->draw_cs;
+
+   tu6_emit_empty_vs_params<A6XX>(cmd);
+   draw_wfm(cmd);
+   if (tu6_draw_common<A6XX>(cmd, cs, indexed, 0) != VK_SUCCESS)
+      return;
+
+   for (uint32_t first = 0; first < info->maxSequenceCount;
+        first += TU_DGC_BATCH_SEQUENCES) {
+      const uint32_t count =
+         MIN2(info->maxSequenceCount - first, TU_DGC_BATCH_SEQUENCES);
+      struct tu_draw_state states[TU_DGC_BATCH_SEQUENCES][3];
+      struct tu_cs draw_cs;
+
+      tu_cs_set_writeable(&cmd->sub_cs, true);
+
+      for (uint32_t i = 0; i < count; i++) {
+         const uint64_t src =
+            info->indirectAddress + (uint64_t) (first + i) * layout->stride;
+         struct tu_draw_state *state = states[i];
+
+         if (consts)
+            *state++ = tu_dgc_emit_consts(cmd, cs, layout, false, first + i, src);
+         if (vbs)
+            *state++ = tu_dgc_emit_vertex_buffers(cmd, cs, layout, src);
+         if (strides)
+            *state++ = tu_dgc_emit_vertex_strides(cmd, cs, layout, src);
+      }
+
+      /* 15 for the count, 10 for the states and up to 39 for the draw */
+      if (tu_cs_begin_sub_stream(&cmd->sub_cs, count * 64, &draw_cs) !=
+          VK_SUCCESS) {
+         tu_cs_set_writeable(&cmd->sub_cs, false);
+         return;
+      }
+
+      for (uint32_t i = 0; i < count; i++) {
+         const uint64_t src =
+            info->indirectAddress + (uint64_t) (first + i) * layout->stride;
+         uint32_t *skip = tu_dgc_begin_sequence(
+            &draw_cs, one_iova, info->sequenceCountAddress, first + i);
+
+         if (state_count) {
+            const struct tu_draw_state *state = states[i];
+
+            tu_cs_emit_pkt7(&draw_cs, CP_SET_DRAW_STATE, 3 * state_count);
+            if (consts)
+               tu_cs_emit_draw_state(&draw_cs, TU_DRAW_STATE_CONST, *state++);
+            if (vbs)
+               tu_cs_emit_draw_state(&draw_cs, TU_DRAW_STATE_VB, *state++);
+            if (strides) {
+               tu_cs_emit_draw_state(&draw_cs, TU_DRAW_STATE_DYNAMIC +
+                                               TU_DYNAMIC_STATE_VB_STRIDE, *state++);
+            }
+         }
+
+         if (index_buffer) {
+            tu_dgc_emit_index_buffer_draw(cmd, cs, &draw_cs, one_iova,
+                                          src + layout->index_src_offset_B,
+                                          src + layout->draw_src_offset_B);
+         } else {
+            tu_dgc_emit_draw(cmd, &draw_cs, indexed, tu_draw_initiator(
+               cmd, indexed ? DI_SRC_SEL_DMA : DI_SRC_SEL_AUTO_INDEX),
+               src + layout->draw_src_offset_B);
+         }
+
+         tu_dgc_end_sequence(&draw_cs, skip);
+      }
+
+      struct tu_cs_entry entry = tu_cs_end_sub_stream(&cmd->sub_cs, &draw_cs);
+      tu_cs_set_writeable(&cmd->sub_cs, false);
+
+      tu_dgc_wait_for_copies(cs);
+
+      VkResult result = tu_cs_add_sub_stream(cs, &entry);
+      if (result != VK_SUCCESS) {
+         vk_command_buffer_set_error(&cmd->vk, result);
+         return;
+      }
+   }
+
+   if (consts)
+      cmd->state.dirty |= TU_CMD_DIRTY_SHADER_CONSTS;
+   if (vbs)
+      cmd->state.dirty |= TU_CMD_DIRTY_VERTEX_BUFFERS;
+   if (strides) {
+      BITSET_SET(cmd->vk.dynamic_graphics_state.dirty,
+                 MESA_VK_DYNAMIC_VI_BINDING_STRIDES);
+   }
+   if (index_buffer) {
+      BITSET_SET(cmd->vk.dynamic_graphics_state.dirty,
+                 MESA_VK_DYNAMIC_IA_PRIMITIVE_RESTART_INDEX);
+   }
+
+   trace_end_draw(&cmd->rp_trace, cs);
+}
+
+static void
+tu_dgc_dispatch(struct tu_cmd_buffer *cmd,
+                const struct vk_indirect_command_layout *layout,
+                const VkGeneratedCommandsInfoEXT *info,
+                uint64_t one_iova)
+{
+   const bool consts = layout->dgc_info & (BITFIELD_BIT(MESA_VK_DGC_PC) |
+                                           BITFIELD_BIT(MESA_VK_DGC_SI));
+   struct tu_cs *cs = &cmd->cs;
+
+   /* The first dispatch may be one that the count leaves out. */
+   tu_emit_cache_flush<A6XX>(cmd);
+   if (cmd->state.dirty & TU_CMD_DIRTY_COMPUTE_DESC_SETS) {
+      tu6_emit_descriptor_sets<A6XX>(cmd, VK_PIPELINE_BIND_POINT_COMPUTE);
+      tu_cs_emit_state_ib(cs, cmd->state.compute_load_state);
+      cmd->state.dirty &= ~TU_CMD_DIRTY_COMPUTE_DESC_SETS;
+   }
+
+   for (uint32_t first = 0; first < info->maxSequenceCount;
+        first += TU_DGC_BATCH_SEQUENCES) {
+      const uint32_t count =
+         MIN2(info->maxSequenceCount - first, TU_DGC_BATCH_SEQUENCES);
+      struct tu_draw_state states[TU_DGC_BATCH_SEQUENCES];
+
+      if (consts) {
+         tu_cs_set_writeable(&cmd->sub_cs, true);
+         for (uint32_t i = 0; i < count; i++) {
+            states[i] = tu_dgc_emit_consts(
+               cmd, cs, layout, true, first + i,
+               info->indirectAddress + (uint64_t) (first + i) * layout->stride);
+         }
+         tu_cs_set_writeable(&cmd->sub_cs, false);
+      }
+
+      tu_dgc_wait_for_copies(cs);
+
+      for (uint32_t i = 0; i < count; i++) {
+         struct tu_dispatch_info dispatch = {};
+
+         dispatch.indirect = info->indirectAddress +
+                             (uint64_t) (first + i) * layout->stride +
+                             layout->dispatch_src_offset_B;
+         if (consts)
+            dispatch.consts = &states[i];
+
+         /* What the count can skip has to be in one piece. */
+         tu_cs_reserve(cs, 1024);
+         uint32_t *skip = tu_dgc_begin_sequence(
+            cs, one_iova, info->sequenceCountAddress, first + i);
+         tu_dispatch<A6XX>(cmd, &dispatch);
+         tu_dgc_end_sequence(cs, skip);
+      }
+   }
+}
+
+VKAPI_ATTR void VKAPI_CALL
+tu_CmdExecuteGeneratedCommandsEXT(
+   VkCommandBuffer commandBuffer,
+   VkBool32 isPreprocessed,
+   const VkGeneratedCommandsInfoEXT *pGeneratedCommandsInfo)
+{
+   VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(vk_indirect_command_layout, layout,
+                  pGeneratedCommandsInfo->indirectCommandsLayout);
+   struct tu_cs_memory one;
+
+   VkResult result = tu_cs_alloc(&cmd->sub_cs, 1, 1, &one);
+   if (result != VK_SUCCESS) {
+      vk_command_buffer_set_error(&cmd->vk, result);
+      return;
+   }
+   one.map[0] = 1;
+
+   if (layout->dgc_info & BITFIELD_BIT(MESA_VK_DGC_DISPATCH))
+      tu_dgc_dispatch(cmd, layout, pGeneratedCommandsInfo, one.iova);
+   else
+      tu_dgc_draw(cmd, layout, pGeneratedCommandsInfo, one.iova);
 }
