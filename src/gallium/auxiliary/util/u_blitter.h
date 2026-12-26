@@ -122,7 +122,7 @@ struct blitter_context
    void *saved_sampler_states[PIPE_MAX_SAMPLERS];
 
    unsigned saved_num_sampler_views;
-   struct pipe_sampler_view *saved_sampler_views[PIPE_MAX_SAMPLERS];
+   struct pipe_sampler_view *saved_sampler_views[PIPE_MAX_SHADER_SAMPLER_VIEWS];
 
    unsigned cb_slot;
    struct pipe_constant_buffer saved_fs_constant_buffer;

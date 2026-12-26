@@ -71,18 +71,18 @@ fd_set_sampler_views(struct pipe_context *pctx, mesa_shader_stage shader,
          fd_resource_set_usage(tex->textures[p]->texture, FD_DIRTY_TEX);
          fd_dirty_shader_resource(ctx, tex->textures[p]->texture,
                                   shader, FD_DIRTY_SHADER_TEX, false);
-         tex->valid_textures |= (1 << p);
+         BITSET_SET(tex->valid_textures, p);
       } else {
-         tex->valid_textures &= ~(1 << p);
+         BITSET_CLEAR(tex->valid_textures, p);
       }
    }
    for (; i < nr + unbind_num_trailing_slots; i++) {
       unsigned p = i + start;
       pipe_sampler_view_reference(&tex->textures[p], NULL);
-      tex->valid_textures &= ~(1 << p);
+      BITSET_CLEAR(tex->valid_textures, p);
    }
 
-   tex->num_textures = util_last_bit(tex->valid_textures);
+   tex->num_textures = BITSET_LAST_BIT(tex->valid_textures);
 
    fd_context_dirty_shader(ctx, shader, FD_DIRTY_SHADER_TEX);
 }

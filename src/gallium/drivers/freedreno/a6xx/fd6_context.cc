@@ -177,17 +177,23 @@ setup_state_map(struct fd_context *ctx)
    fd_context_add_map(ctx, FD_DIRTY_BLEND_COHERENT,
       BIT(FD6_GROUP_PRIM_MODE_SYSMEM) | BIT(FD6_GROUP_PRIM_MODE_GMEM));
 
-   fd_context_add_shader_map(ctx, MESA_SHADER_VERTEX, FD_DIRTY_SHADER_TEX,
+   fd_context_add_shader_map(ctx, MESA_SHADER_VERTEX,
+                             FD_DIRTY_SHADER_TEX | FD_DIRTY_SHADER_PROG,
                              BIT(FD6_GROUP_VS_TEX));
-   fd_context_add_shader_map(ctx, MESA_SHADER_TESS_CTRL, FD_DIRTY_SHADER_TEX,
+   fd_context_add_shader_map(ctx, MESA_SHADER_TESS_CTRL,
+                             FD_DIRTY_SHADER_TEX | FD_DIRTY_SHADER_PROG,
                              BIT(FD6_GROUP_HS_TEX));
-   fd_context_add_shader_map(ctx, MESA_SHADER_TESS_EVAL, FD_DIRTY_SHADER_TEX,
+   fd_context_add_shader_map(ctx, MESA_SHADER_TESS_EVAL,
+                             FD_DIRTY_SHADER_TEX | FD_DIRTY_SHADER_PROG,
                              BIT(FD6_GROUP_DS_TEX));
-   fd_context_add_shader_map(ctx, MESA_SHADER_GEOMETRY, FD_DIRTY_SHADER_TEX,
+   fd_context_add_shader_map(ctx, MESA_SHADER_GEOMETRY,
+                             FD_DIRTY_SHADER_TEX | FD_DIRTY_SHADER_PROG,
                              BIT(FD6_GROUP_GS_TEX));
-   fd_context_add_shader_map(ctx, MESA_SHADER_FRAGMENT, FD_DIRTY_SHADER_TEX,
+   fd_context_add_shader_map(ctx, MESA_SHADER_FRAGMENT,
+                             FD_DIRTY_SHADER_TEX | FD_DIRTY_SHADER_PROG,
                              BIT(FD6_GROUP_FS_TEX));
-   fd_context_add_shader_map(ctx, MESA_SHADER_COMPUTE, FD_DIRTY_SHADER_TEX,
+   fd_context_add_shader_map(ctx, MESA_SHADER_COMPUTE,
+                             FD_DIRTY_SHADER_TEX | FD_DIRTY_SHADER_PROG,
                              BIT(FD6_GROUP_CS_TEX));
 
    fd_context_add_shader_map(ctx, MESA_SHADER_VERTEX,

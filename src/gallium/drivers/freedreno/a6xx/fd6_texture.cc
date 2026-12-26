@@ -174,7 +174,7 @@ setup_border_color(struct fd_screen *screen,
          float f_s = CLAMP(f, -1, 1);
 
          e->fp32[c] = fui(f);
-         e->fp16[c] = _mesa_float_to_half(f);
+         e->fp16[c] = _mesa_float_to_half(isfinite(f) ? CLAMP(f, -65504.0f, 65504.0f) : f);
          e->srgb[c] = _mesa_float_to_half(f_u);
          e->ui16[c] = f_u * 0xffff;
          e->si16[c] = f_s * 0x7fff;
@@ -276,6 +276,8 @@ fd6_sampler_state_create(struct pipe_context *pctx,
 
    bool needs_border = false;
 
+   const float MAX_LOD = 4095.0f / 256.0f;
+
    if (CHIP <= A7XX) {
       so->descriptor[0] =
          COND(miplinear, A6XX_TEX_SAMP_0_MIPFILTER_LINEAR_NEAR) |
@@ -285,7 +287,7 @@ fd6_sampler_state_create(struct pipe_context *pctx,
          A6XX_TEX_SAMP_0_WRAP_S(tex_clamp(cso->wrap_s, &needs_border)) |
          A6XX_TEX_SAMP_0_WRAP_T(tex_clamp(cso->wrap_t, &needs_border)) |
          A6XX_TEX_SAMP_0_WRAP_R(tex_clamp(cso->wrap_r, &needs_border)) |
-         A6XX_TEX_SAMP_0_LOD_BIAS(cso->lod_bias);
+         A6XX_TEX_SAMP_0_LOD_BIAS(CLAMP(cso->lod_bias, -16, MAX_LOD));
 
       so->descriptor[1] =
          COND(cso->compare_mode, A6XX_TEX_SAMP_1_COMPARE_FUNC((enum adreno_compare_func)cso->compare_func)) |
@@ -293,16 +295,14 @@ fd6_sampler_state_create(struct pipe_context *pctx,
             A6XX_TEX_SAMP_1_MIPFILTER_LINEAR_FAR) |
          COND(!cso->seamless_cube_map, A6XX_TEX_SAMP_1_CUBEMAPSEAMLESSFILTOFF) |
          COND(cso->unnormalized_coords, A6XX_TEX_SAMP_1_UNNORM_COORDS) |
-         A6XX_TEX_SAMP_1_MIN_LOD(cso->min_lod) |
-         A6XX_TEX_SAMP_1_MAX_LOD(cso->max_lod);
+         A6XX_TEX_SAMP_1_MIN_LOD(CLAMP(cso->min_lod, 0.0f, MAX_LOD)) |
+         A6XX_TEX_SAMP_1_MAX_LOD(CLAMP(cso->max_lod, 0.0f, MAX_LOD));
 
       so->descriptor[2] =
          A6XX_TEX_SAMP_2_REDUCTION_MODE(reduction_mode(cso->reduction_mode)) |
          COND(chroma_linear, A6XX_TEX_SAMP_2_CHROMA_LINEAR);
 
    } else if (CHIP >= A8XX) {
-      const float MAX_LOD = 4095.0f / 256.0f;
-
       so->descriptor[0] =
          COND(miplinear, A8XX_TEX_SAMP_0_MIPFILTER_LINEAR_NEAR) |
          COND(cso->min_mip_filter == PIPE_TEX_MIPFILTER_NONE,
@@ -448,7 +448,7 @@ fd6_sampler_view_invalidate(struct fd_context *ctx,
    hash_table_foreach (fd6_ctx->tex_cache, entry) {
       struct fd6_texture_state *state = (struct fd6_texture_state *)entry->data;
 
-      for (unsigned i = 0; i < ARRAY_SIZE(state->key.view_seqno); i++) {
+      for (unsigned i = 0; i < state->key.num_textures; i++) {
          if (view->seqno == state->key.view_seqno[i]) {
             remove_tex_entry(fd6_ctx, entry);
             break;
@@ -533,6 +533,9 @@ fd6_sampler_view_update(struct fd_context *ctx,
          .base_array_layer = cso->u.tex.first_layer,
          .layer_count = cso->u.tex.last_layer - cso->u.tex.first_layer + 1,
 
+         .min_lod_clamp = MAX2(cso->u.tex.min_lod_clamp,
+                               (float)fd_sampler_first_level(cso)),
+
          .swiz = {cso->swizzle_r, cso->swizzle_g, cso->swizzle_b,
                   cso->swizzle_a},
          .format = format,
@@ -541,6 +544,19 @@ fd6_sampler_view_update(struct fd_context *ctx,
          .chroma_offsets = {FDL_CHROMA_LOCATION_COSITED_EVEN,
                             FDL_CHROMA_LOCATION_COSITED_EVEN},
       };
+
+      /* A view without any level left reads zero (D3D) */
+      if (cso->u.tex.min_lod_clamp > fd_sampler_last_level(cso)) {
+         const unsigned char *channels = util_format_description(format)->swizzle;
+
+         for (unsigned i = 0; i < 4; i++) {
+            unsigned char swiz = args.swiz[i];
+
+            if (swiz <= PIPE_SWIZZLE_W)
+               swiz = channels[swiz];
+            args.swiz[i] = swiz == PIPE_SWIZZLE_1 ? PIPE_SWIZZLE_1 : PIPE_SWIZZLE_0;
+         }
+      }
 
       if (rsc->b.b.format == PIPE_FORMAT_R8_G8B8_420_UNORM) {
          args.chroma_offsets[0] = FDL_CHROMA_LOCATION_MIDPOINT;
@@ -611,11 +627,18 @@ fd6_sampler_view_destroy(struct pipe_context *pctx,
    free(view);
 }
 
+static size_t
+tex_key_size(const struct fd6_texture_key *key)
+{
+   return offsetof(struct fd6_texture_key, view_seqno) +
+          key->num_textures * sizeof(key->view_seqno[0]);
+}
+
 static uint32_t
 tex_key_hash(const void *_key)
 {
    const struct fd6_texture_key *key = (const struct fd6_texture_key *)_key;
-   return XXH32(key, sizeof(*key), 0);
+   return XXH32(key, tex_key_size(key), 0);
 }
 
 static bool
@@ -623,7 +646,8 @@ tex_key_equals(const void *_a, const void *_b)
 {
    const struct fd6_texture_key *a = (const struct fd6_texture_key *)_a;
    const struct fd6_texture_key *b = (const struct fd6_texture_key *)_b;
-   return memcmp(a, b, sizeof(struct fd6_texture_key)) == 0;
+   return a->num_textures == b->num_textures &&
+          memcmp(a, b, tex_key_size(a)) == 0;
 }
 
 static enum a6xx_state_block
@@ -643,7 +667,7 @@ stage2sb(mesa_shader_stage type)
 
 static struct fd_ringbuffer *
 build_texture_state(struct fd_context *ctx, mesa_shader_stage type,
-                    struct fd_texture_stateobj *tex)
+                    struct fd_texture_stateobj *tex, unsigned num_textures)
    assert_dt
 {
    struct fd_bo *tex_desc = NULL, *samp_desc = NULL;
@@ -668,14 +692,14 @@ build_texture_state(struct fd_context *ctx, mesa_shader_stage type,
       cs.attach_bo(samp_desc);
    }
 
-   if (tex->num_textures > 0) {
-      tex_desc = fd_bo_new(ctx->dev, tex->num_textures * 16 * 4,
+   if (num_textures > 0) {
+      tex_desc = fd_bo_new(ctx->dev, num_textures * 16 * 4,
                            FD_BO_GPUREADONLY | FD_BO_HINT_COMMAND,
                            "tex desc");
       uint32_t *buf = (uint32_t *)fd_bo_map(tex_desc);
       fd_bo_mark_for_dump(tex_desc);
 
-      for (unsigned i = 0; i < tex->num_textures; i++) {
+      for (unsigned i = 0; i < num_textures; i++) {
          const struct fd6_pipe_sampler_view *view;
 
          if (tex->textures[i]) {
@@ -700,32 +724,32 @@ build_texture_state(struct fd_context *ctx, mesa_shader_stage type,
       case MESA_SHADER_VERTEX:
          crb.add(A6XX_SP_VS_SAMPLER_BASE(samp_desc));
          crb.add(A6XX_SP_VS_TEXMEMOBJ_BASE(tex_desc));
-         crb.add(A6XX_SP_VS_TSIZE(tex->num_textures));
+         crb.add(A6XX_SP_VS_TSIZE(num_textures));
          break;
       case MESA_SHADER_TESS_CTRL:
          crb.add(A6XX_SP_HS_SAMPLER_BASE(samp_desc));
          crb.add(A6XX_SP_HS_TEXMEMOBJ_BASE(tex_desc));
-         crb.add(A6XX_SP_HS_TSIZE(tex->num_textures));
+         crb.add(A6XX_SP_HS_TSIZE(num_textures));
          break;
       case MESA_SHADER_TESS_EVAL:
          crb.add(A6XX_SP_DS_SAMPLER_BASE(samp_desc));
          crb.add(A6XX_SP_DS_TEXMEMOBJ_BASE(tex_desc));
-         crb.add(A6XX_SP_DS_TSIZE(tex->num_textures));
+         crb.add(A6XX_SP_DS_TSIZE(num_textures));
          break;
       case MESA_SHADER_GEOMETRY:
          crb.add(A6XX_SP_GS_SAMPLER_BASE(samp_desc));
          crb.add(A6XX_SP_GS_TEXMEMOBJ_BASE(tex_desc));
-         crb.add(A6XX_SP_GS_TSIZE(tex->num_textures));
+         crb.add(A6XX_SP_GS_TSIZE(num_textures));
          break;
       case MESA_SHADER_FRAGMENT:
          crb.add(A6XX_SP_PS_SAMPLER_BASE(samp_desc));
          crb.add(A6XX_SP_PS_TEXMEMOBJ_BASE(tex_desc));
-         crb.add(A6XX_SP_PS_TSIZE(tex->num_textures));
+         crb.add(A6XX_SP_PS_TSIZE(num_textures));
          break;
       case MESA_SHADER_COMPUTE:
          crb.add(A6XX_SP_CS_SAMPLER_BASE(samp_desc));
          crb.add(A6XX_SP_CS_TEXMEMOBJ_BASE(tex_desc));
-         crb.add(A6XX_SP_CS_TSIZE(tex->num_textures));
+         crb.add(A6XX_SP_CS_TSIZE(num_textures));
          break;
       default:
          UNREACHABLE("bad state block");
@@ -751,7 +775,7 @@ build_texture_state(struct fd_context *ctx, mesa_shader_stage type,
             .state_type = ST6_CONSTANTS,
             .state_src = SS6_INDIRECT,
             .state_block = stage2sb(type),
-            .num_unit = tex->num_textures,
+            .num_unit = num_textures,
          ))
          .add(CP_LOAD_STATE6_EXT_SRC_ADDR(tex_desc));
 
@@ -805,7 +829,8 @@ handle_invalidates(struct fd_context *ctx)
 
 template <chip CHIP>
 struct fd6_texture_state *
-fd6_texture_state(struct fd_context *ctx, mesa_shader_stage type)
+fd6_texture_state(struct fd_context *ctx, mesa_shader_stage type,
+                  unsigned num_textures)
 {
    struct fd_texture_stateobj *tex = &ctx->tex[type];
    struct fd6_context *fd6_ctx = fd6_context(ctx);
@@ -815,7 +840,11 @@ fd6_texture_state(struct fd_context *ctx, mesa_shader_stage type)
    if (unlikely(fd6_ctx->tex_cache_needs_invalidate))
       handle_invalidates<CHIP>(ctx);
 
-   memset(&key, 0, sizeof(key));
+   assert(num_textures >= tex->num_textures);
+   key.type = type;
+   key.num_textures = num_textures;
+   memset(key.samp_seqno, 0, tex_key_size(&key) -
+          offsetof(struct fd6_texture_key, samp_seqno));
 
    for (unsigned i = 0; i < tex->num_textures; i++) {
       if (!tex->textures[i])
@@ -836,8 +865,6 @@ fd6_texture_state(struct fd_context *ctx, mesa_shader_stage type)
 
       key.samp_seqno[i] = sampler->seqno;
    }
-
-   key.type = type;
 
    uint32_t hash = tex_key_hash(&key);
    fd_screen_lock(ctx->screen);
@@ -869,8 +896,8 @@ fd6_texture_state(struct fd_context *ctx, mesa_shader_stage type)
       state->view_rsc_seqno[i] = rsc->seqno;
    }
 
-   state->key = key;
-   state->stateobj = build_texture_state(ctx, type, tex);
+   memcpy(&state->key, &key, tex_key_size(&key));
+   state->stateobj = build_texture_state(ctx, type, tex, num_textures);
 
    /* NOTE: uses copy of key in state obj, because pointer passed by caller
     * is probably on the stack
@@ -906,7 +933,7 @@ fd6_rebind_resource(struct fd_context *ctx, struct fd_resource *rsc) assert_dt
 
       STATIC_ASSERT(ARRAY_SIZE(state->view_rsc_seqno) == ARRAY_SIZE(state->key.view_seqno));
 
-      for (unsigned i = 0; i < ARRAY_SIZE(state->view_rsc_seqno); i++) {
+      for (unsigned i = 0; i < state->key.num_textures; i++) {
          if (rsc->seqno == state->view_rsc_seqno[i]) {
             struct fd6_texture_state *tex =
                   (struct fd6_texture_state *)entry->data;

@@ -38,13 +38,22 @@
  */
 template <chip CHIP>
 static struct fd_ringbuffer *
-tex_state(struct fd_context *ctx, mesa_shader_stage type)
+tex_state(struct fd_context *ctx, mesa_shader_stage type,
+          const struct ir3_shader_variant *v)
    assert_dt
 {
-   if (ctx->tex[type].num_textures == 0)
+   /* What the shader reads without a texture has to be 0, so it also needs
+    * the descriptors past the last one that is bound:
+    */
+   unsigned num_textures = ctx->tex[type].num_textures;
+   if (v)
+      num_textures = MAX2(num_textures, MIN2(v->num_samp, FD6_MAX_TEXTURES));
+
+   if (num_textures == 0)
       return NULL;
 
-   return fd_ringbuffer_ref(fd6_texture_state<CHIP>(ctx, type)->stateobj);
+   return fd_ringbuffer_ref(
+      fd6_texture_state<CHIP>(ctx, type, num_textures)->stateobj);
 }
 
 static struct fd_ringbuffer *
@@ -657,23 +666,26 @@ fd6_emit_3d_state(fd_cs &cs, struct fd6_emit *emit)
          }
          break;
       case FD6_GROUP_VS_TEX:
-         state = tex_state<CHIP>(ctx, MESA_SHADER_VERTEX);
+         state = tex_state<CHIP>(ctx, MESA_SHADER_VERTEX, emit->vs);
          fd6_state_take_group(&emit->state, state, FD6_GROUP_VS_TEX);
          break;
       case FD6_GROUP_HS_TEX:
-         state = tex_state<CHIP>(ctx, MESA_SHADER_TESS_CTRL);
+         state = tex_state<CHIP>(ctx, MESA_SHADER_TESS_CTRL,
+                                 PIPELINE == HAS_TESS_GS ? emit->hs : NULL);
          fd6_state_take_group(&emit->state, state, FD6_GROUP_HS_TEX);
          break;
       case FD6_GROUP_DS_TEX:
-         state = tex_state<CHIP>(ctx, MESA_SHADER_TESS_EVAL);
+         state = tex_state<CHIP>(ctx, MESA_SHADER_TESS_EVAL,
+                                 PIPELINE == HAS_TESS_GS ? emit->ds : NULL);
          fd6_state_take_group(&emit->state, state, FD6_GROUP_DS_TEX);
          break;
       case FD6_GROUP_GS_TEX:
-         state = tex_state<CHIP>(ctx, MESA_SHADER_GEOMETRY);
+         state = tex_state<CHIP>(ctx, MESA_SHADER_GEOMETRY,
+                                 PIPELINE == HAS_TESS_GS ? emit->gs : NULL);
          fd6_state_take_group(&emit->state, state, FD6_GROUP_GS_TEX);
          break;
       case FD6_GROUP_FS_TEX:
-         state = tex_state<CHIP>(ctx, MESA_SHADER_FRAGMENT);
+         state = tex_state<CHIP>(ctx, MESA_SHADER_FRAGMENT, fs);
          fd6_state_take_group(&emit->state, state, FD6_GROUP_FS_TEX);
          break;
       case FD6_GROUP_SO:
@@ -730,7 +742,7 @@ fd6_emit_cs_state(struct fd_context *ctx, fd_cs &cs, struct fd6_compute_state *c
       case FD6_GROUP_CS_TEX:
          fd6_state_take_group(
                &state,
-               tex_state<CHIP>(ctx, MESA_SHADER_COMPUTE),
+               tex_state<CHIP>(ctx, MESA_SHADER_COMPUTE, cp->v),
                FD6_GROUP_CS_TEX);
          break;
       case FD6_GROUP_CS_BINDLESS:

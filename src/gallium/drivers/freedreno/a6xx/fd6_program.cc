@@ -428,7 +428,7 @@ sp_xs_config(const struct ir3_shader_variant *v)
          COND(v->bindless_ubo, A6XX_SP_VS_CONFIG_BINDLESS_UBO) |
          A6XX_SP_VS_CONFIG_NUAV(ir3_shader_num_uavs(v)) |
          A6XX_SP_VS_CONFIG_NTEX(v->num_samp) |
-         A6XX_SP_VS_CONFIG_NSAMP(v->num_samp);
+         A6XX_SP_VS_CONFIG_NSAMP(MIN2(v->num_samp, FD6_MAX_SAMPLERS));
 }
 
 template <chip CHIP>

@@ -89,10 +89,15 @@ void fd6_texture_fini(struct pipe_context *pctx);
  * when application toggles thru multiple different texture states.
  */
 
+#define FD6_MAX_TEXTURES PIPE_MAX_SHADER_SAMPLER_VIEWS
+#define FD6_MAX_SAMPLERS 16
+
 struct fd6_texture_key {
-   uint16_t view_seqno[16];
-   uint16_t samp_seqno[16];
    uint8_t type;
+   uint8_t num_textures;
+   uint16_t samp_seqno[FD6_MAX_SAMPLERS];
+   /* Only the first num_textures count, must be last */
+   uint16_t view_seqno[FD6_MAX_TEXTURES];
 };
 
 struct fd6_texture_state {
@@ -103,13 +108,14 @@ struct fd6_texture_state {
     * we know what to invalidate when a rsc is rebound when the
     * underlying bo changes.  (For example, demotion from UBWC.)
     */
-   uint16_t view_rsc_seqno[16];
+   uint16_t view_rsc_seqno[FD6_MAX_TEXTURES];
    bool invalidate;
 };
 
 template <chip CHIP>
 struct fd6_texture_state *
-fd6_texture_state(struct fd_context *ctx, mesa_shader_stage type) assert_dt;
+fd6_texture_state(struct fd_context *ctx, mesa_shader_stage type,
+                  unsigned num_textures) assert_dt;
 
 
 static inline void

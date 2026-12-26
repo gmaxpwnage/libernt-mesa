@@ -35,9 +35,9 @@ struct fd_vertex_stateobj;
 struct fd_batch;
 
 struct fd_texture_stateobj {
-   struct pipe_sampler_view *textures[PIPE_MAX_SAMPLERS];
+   struct pipe_sampler_view *textures[PIPE_MAX_SHADER_SAMPLER_VIEWS];
    unsigned num_textures;
-   unsigned valid_textures;
+   BITSET_DECLARE(valid_textures, PIPE_MAX_SHADER_SAMPLER_VIEWS);
    struct pipe_sampler_state *samplers[PIPE_MAX_SAMPLERS];
    unsigned num_samplers;
    unsigned valid_samplers;

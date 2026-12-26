@@ -283,8 +283,8 @@ fd_init_shader_caps(struct fd_screen *screen)
       caps->fp16_no_denorms = caps->fp16 && screen->gen < 8;
       caps->glsl_16bit_load_dst = true;
 
-      caps->max_texture_samplers =
-      caps->max_sampler_views = 16;
+      caps->max_texture_samplers = 16;
+      caps->max_sampler_views = is_a6xx(screen) ? PIPE_MAX_SHADER_SAMPLER_VIEWS : 16;
 
       caps->supported_irs =
          (1 << PIPE_SHADER_IR_NIR) |
@@ -417,6 +417,7 @@ fd_init_screen_caps(struct fd_screen *screen)
    caps->draw_parameters =
    caps->multi_draw_indirect_params =
    caps->depth_bounds_test = is_a6xx(screen);
+   caps->sampler_view_min_lod = is_a6xx(screen);
 
    caps->vertex_input_alignment =
       is_a2xx(screen) ? PIPE_VERTEX_INPUT_ALIGNMENT_4BYTE : PIPE_VERTEX_INPUT_ALIGNMENT_NONE;

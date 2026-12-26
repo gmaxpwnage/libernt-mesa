@@ -126,7 +126,9 @@ batch_draw_tracking_for_dirty_bits(struct fd_batch *batch) assert_dt
 
          /* Mark textures as being read */
          if (dirty_shader & FD_DIRTY_SHADER_TEX) {
-            u_foreach_bit (i, ctx->tex[s].valid_textures)
+            unsigned i;
+
+            BITSET_FOREACH_SET (i, ctx->tex[s].valid_textures, PIPE_MAX_SHADER_SAMPLER_VIEWS)
                resource_read(batch, ctx->tex[s].textures[i]->texture);
          }
 
@@ -591,7 +593,8 @@ fd_launch_grid(struct pipe_context *pctx,
       resource_read(batch, ctx->constbuf[MESA_SHADER_COMPUTE].cb[i].buffer);
 
    /* Mark textures as being read */
-   u_foreach_bit (i, ctx->tex[MESA_SHADER_COMPUTE].valid_textures)
+   unsigned i;
+   BITSET_FOREACH_SET (i, ctx->tex[MESA_SHADER_COMPUTE].valid_textures, PIPE_MAX_SHADER_SAMPLER_VIEWS)
       resource_read(batch, ctx->tex[MESA_SHADER_COMPUTE].textures[i]->texture);
 
    /* For global buffers, we don't really know if read or written, so assume

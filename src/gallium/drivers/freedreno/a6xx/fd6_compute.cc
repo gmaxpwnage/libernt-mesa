@@ -22,6 +22,7 @@
 #include "fd6_context.h"
 #include "fd6_emit.h"
 #include "fd6_pack.h"
+#include "fd6_texture.h"
 
 /* nregs: 2 */
 template <chip CHIP>
@@ -85,7 +86,7 @@ cs_program_emit(struct fd_screen *screen, fd_crb &crb, struct ir3_shader_variant
       .bindless_ubo = v->bindless_ubo,
       .enabled = true,
       .ntex = v->num_samp,
-      .nsamp = v->num_samp,
+      .nsamp = MIN2(v->num_samp, FD6_MAX_SAMPLERS),
       .nuav = ir3_shader_num_uavs(v),
    ));
 
