@@ -478,6 +478,7 @@ struct ir3_instruction {
             IR3_MATCH_MODE_SAD = 0, /* Sum of Absolute Difference */
             IR3_MATCH_MODE_SSD = 1, /* Sum of Squared Differences */
          } match_mode; /* for block matching textures */
+         bool fiber_grad; /* gradients differ between the fibers of a quad */
       } cat5;
       struct {
          type_t type;

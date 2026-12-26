@@ -3703,6 +3703,55 @@ get_tex_samp_tex_src(struct ir3_context *ctx, nir_tex_instr *tex)
    return info;
 }
 
+static bool
+is_quad_uniform(nir_def *def)
+{
+   if (!def->divergent)
+      return true;
+
+   nir_instr *instr = nir_def_instr(def);
+
+   if (instr->type == nir_instr_type_alu) {
+      nir_alu_instr *alu = nir_instr_as_alu(instr);
+
+      for (unsigned i = 0; i < nir_op_infos[alu->op].num_inputs; i++) {
+         if (!is_quad_uniform(alu->src[i].src.ssa))
+            return false;
+      }
+      return true;
+   }
+
+   if (instr->type == nir_instr_type_intrinsic) {
+      switch (nir_instr_as_intrinsic(instr)->intrinsic) {
+      case nir_intrinsic_ddx:
+      case nir_intrinsic_ddx_coarse:
+      case nir_intrinsic_ddy:
+      case nir_intrinsic_ddy_coarse:
+         return true;
+      default:
+         return false;
+      }
+   }
+
+   return false;
+}
+
+/* SAMGQ uses the gradients of one fiber for the whole quad. */
+static bool
+has_fiber_grad(struct ir3_context *ctx, nir_tex_instr *tex)
+{
+   if (tex->op != nir_texop_txd)
+      return false;
+
+   nir_def *ddx = nir_get_tex_src(tex, nir_tex_src_ddx);
+   nir_def *ddy = nir_get_tex_src(tex, nir_tex_src_ddy);
+
+   if (ctx->so->type != MESA_SHADER_FRAGMENT)
+      return ddx->divergent || ddy->divergent || tex->instr.block->divergent;
+
+   return !is_quad_uniform(ddx) || !is_quad_uniform(ddy);
+}
+
 static void
 emit_tex(struct ir3_context *ctx, nir_tex_instr *tex)
 {
@@ -4086,6 +4135,7 @@ emit_tex(struct ir3_context *ctx, nir_tex_instr *tex)
    } else {
       info.flags |= flags;
       sam = emit_sam(ctx, opc, info, type, MASK(ncomp), col0, col1);
+      sam->cat5.fiber_grad = has_fiber_grad(ctx, tex);
    }
 
    if (tex->op == nir_texop_block_match_ssd_qcom)
@@ -4096,6 +4146,7 @@ emit_tex(struct ir3_context *ctx, nir_tex_instr *tex)
       struct ir3_instruction *rck =
          emit_sam(ctx, opc, info, TYPE_U32, MASK(1), col0, col1);
       rck->flags |= IR3_INSTR_RCK;
+      rck->cat5.fiber_grad = sam->cat5.fiber_grad;
       dst[ncomp] = rck;
    }
 

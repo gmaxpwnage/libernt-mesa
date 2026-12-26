@@ -826,8 +826,8 @@ legalize_block(struct ir3_legalize_ctx *ctx, struct ir3_block *block)
       }
 
       if (ctx->compiler->samgq_workaround &&
-          !is_compute_or_frag(ctx->type) &&
-          n->opc == OPC_SAMGQ) {
+          n->opc == OPC_SAMGQ &&
+          (!is_compute_or_frag(ctx->type) || n->cat5.fiber_grad)) {
          struct ir3_instruction *samgp;
 
          list_delinit(&n->node);
