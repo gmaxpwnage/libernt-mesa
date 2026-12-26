@@ -142,6 +142,11 @@ bo_new(struct fd_device *dev, uint32_t size, uint32_t flags,
       return bo;
 
    bo = dev->funcs->bo_new(dev, size, flags);
+   if (!bo) {
+      /* the caches may hold what is missing: */
+      fd_device_purge(dev);
+      bo = dev->funcs->bo_new(dev, size, flags);
+   }
    if (!bo)
       return NULL;
 
