@@ -186,7 +186,7 @@ fd6_build_tess_consts(struct fd6_emit *emit)
    /* VS sizes are in bytes since that's what STLW/LDLW use, while the HS
     * size is dwords, since that's what LDG/STG use.
     */
-   unsigned num_vertices = emit->hs
+   unsigned num_vertices = emit->info->mode == MESA_PRIM_PATCHES
                               ? ctx->patch_vertices
                               : emit->gs->gs.vertices_in;
 

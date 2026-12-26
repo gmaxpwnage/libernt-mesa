@@ -1015,9 +1015,11 @@ emit_vpc(fd_crb &crb, const struct program_builder *b)
       enum a6xx_tess_output output =
          primitive_to_tess((enum mesa_prim)b->gs->gs.output_primitive);
       invocations = b->gs->gs.invocations - 1;
+      uint32_t vertices_in = !b->ds && b->key->patch_vertices
+                                ? b->key->patch_vertices
+                                : b->gs->gs.vertices_in;
       /* Size of per-primitive alloction in ldlw memory in vec4s. */
-      vec4_size = b->gs->gs.vertices_in *
-                  DIV_ROUND_UP(prev_stage_output_size, 4);
+      vec4_size = vertices_in * DIV_ROUND_UP(prev_stage_output_size, 4);
 
       crb.add(PC_GS_PARAM_0(CHIP,
          .gs_vertices_out = vertices_out,

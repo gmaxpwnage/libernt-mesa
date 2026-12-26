@@ -246,7 +246,7 @@ get_program_state(struct fd_context *ctx, const struct pipe_draw_info *info)
          .gs = (struct ir3_shader_state *)ctx->prog.gs,
          .fs = (struct ir3_shader_state *)ctx->prog.fs,
          .clip_plane_enable = ctx->rasterizer->clip_plane_enable,
-         .patch_vertices = HAS_TESS_GS ? ctx->patch_vertices : 0,
+         .patch_vertices = info->mode == MESA_PRIM_PATCHES ? ctx->patch_vertices : 0,
    };
 
    /* Some gcc versions get confused about designated order, so workaround
@@ -262,7 +262,7 @@ get_program_state(struct fd_context *ctx, const struct pipe_draw_info *info)
    }
 
    if (PIPELINE == HAS_TESS_GS) {
-      if (info->mode == MESA_PRIM_PATCHES) {
+      if (info->mode == MESA_PRIM_PATCHES && ctx->prog.ds) {
          struct shader_info *gs_info =
                ir3_get_shader_info((struct ir3_shader_state *)ctx->prog.gs);
 
@@ -372,6 +372,14 @@ draw_vbos(struct fd_context *ctx, const struct pipe_draw_info *info,
       if ((info->mode == MESA_PRIM_PATCHES) || ctx->prog.gs) {
          ctx->gen_dirty |= BIT(FD6_GROUP_PRIMITIVE_PARAMS);
       }
+
+      /* The program depends on the size of the patches a GS reads: */
+      uint8_t gs_patch_vertices =
+         info->mode == MESA_PRIM_PATCHES && !ctx->prog.ds ? ctx->patch_vertices : 0;
+      if (ctx->last.gs_patch_vertices != gs_patch_vertices) {
+         fd_context_dirty_shader(ctx, MESA_SHADER_GEOMETRY, FD_DIRTY_SHADER_PROG);
+         ctx->last.gs_patch_vertices = gs_patch_vertices;
+      }
    }
 
    if ((PIPELINE == NO_TESS_GS) && !is_indirect(DRAW)) {
@@ -446,7 +454,10 @@ draw_vbos(struct fd_context *ctx, const struct pipe_draw_info *info,
       draw0.source_select = DI_SRC_SEL_AUTO_INDEX;
    }
 
-   if ((PIPELINE == HAS_TESS_GS) && (info->mode == MESA_PRIM_PATCHES)) {
+   if ((PIPELINE == HAS_TESS_GS) && (info->mode == MESA_PRIM_PATCHES))
+      draw0.prim_type = (enum pc_di_primtype)(DI_PT_PATCHES0 + ctx->patch_vertices);
+
+   if ((PIPELINE == HAS_TESS_GS) && emit.ds) {
       struct shader_info *ds_info =
             ir3_get_shader_info((struct ir3_shader_state *)ctx->prog.ds);
       unsigned tessellation = ir3_tess_mode(ds_info->tess._primitive_mode);
@@ -458,7 +469,6 @@ draw_vbos(struct fd_context *ctx, const struct pipe_draw_info *info,
       STATIC_ASSERT(IR3_TESS_QUADS == TESS_QUADS + 1);
       draw0.patch_type = (enum a6xx_patch_type)(tessellation - 1);
 
-      draw0.prim_type = (enum pc_di_primtype)(DI_PT_PATCHES0 + ctx->patch_vertices);
       draw0.tess_enable = true;
 
       /* maximum number of patches that can fit in tess factor/param buffers */

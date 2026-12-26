@@ -318,6 +318,10 @@ fd_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
    if (!fd_render_condition_check(pctx))
       return;
 
+   /* Without tessellation only a geometry shader can read patches (D3D) */
+   if (info->mode == MESA_PRIM_PATCHES && !ctx->prog.ds && !ctx->prog.gs)
+      return;
+
    /* Upload a user index buffer. */
    struct pipe_resource *indexbuf = NULL;
    unsigned index_offset = 0;

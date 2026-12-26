@@ -631,6 +631,7 @@ struct fd_context {
       uint32_t restart_index;
       uint32_t streamout_mask;
       bool whole_pixel_lines;
+      uint8_t gs_patch_vertices;
 
       /* some state changes require a different shader variant.  Keep
        * track of this so we know when we need to re-emit shader state
