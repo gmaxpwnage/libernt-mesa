@@ -116,6 +116,11 @@ ok_ubwc_format(struct pipe_screen *pscreen, enum pipe_format pfmt, unsigned nr_s
 static bool
 can_do_ubwc(struct pipe_resource *prsc)
 {
+   /* Image stores need it uncompressed, see fd6_set_shader_images() */
+   if ((prsc->bind & PIPE_BIND_SHADER_IMAGE) &&
+       !fd_screen(prsc->screen)->info->props.supports_uav_ubwc)
+      return false;
+
    return ok_ubwc_format(prsc->screen, prsc->format, prsc->nr_samples);
 }
 

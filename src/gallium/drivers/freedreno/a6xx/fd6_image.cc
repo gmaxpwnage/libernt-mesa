@@ -426,17 +426,20 @@ fd6_set_shader_images(struct pipe_context *pctx, mesa_shader_stage shader,
 
       struct fd_resource *rsc = fd_resource(buf->resource);
 
-      if (buf->shader_access & (PIPE_IMAGE_ACCESS_COHERENT |
-                                PIPE_IMAGE_ACCESS_VOLATILE)) {
+      if ((buf->shader_access & (PIPE_IMAGE_ACCESS_COHERENT |
+                                 PIPE_IMAGE_ACCESS_VOLATILE)) ||
+          ((buf->shader_access & PIPE_IMAGE_ACCESS_WRITE) &&
+           !ctx->screen->info->props.supports_uav_ubwc)) {
          /* UBWC compression cannot be used with coherent/volatile access
-          * due to the extra caching (CCU) involved:
+          * due to the extra caching (CCU) involved. Before a7xx, stores to
+          * compressed images lose texels.
           */
          if (rsc->layout.ubwc) {
             bool linear =
                   fd6_check_valid_format(rsc, buf->format) == DEMOTE_TO_LINEAR;
 
             perf_debug_ctx(ctx,
-                           "%" PRSC_FMT ": demoted to %suncompressed due to coherent/volatile use as %s",
+                           "%" PRSC_FMT ": demoted to %suncompressed due to coherent/volatile/written use as %s",
                            PRSC_ARGS(&rsc->b.b), linear ? "linear+" : "",
                            util_format_short_name(buf->format));
 
