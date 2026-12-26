@@ -602,6 +602,7 @@ stw_st_flush(struct st_context *st,
    struct notify_before_flush_cb_args args;
    struct pipe_fence_handle **pfence = NULL;
    struct pipe_fence_handle *fence = NULL;
+   HANDLE share, release, completion;
 
    args.st = st;
    args.stwfb = stwfb;
@@ -609,6 +610,8 @@ stw_st_flush(struct st_context *st,
 
    if ((flags & ST_FLUSH_END_OF_FRAME) &&
        !stwfb->fb->winsys_framebuffer &&
+       !stw_st_shared_buffer(drawable, stwfb->textures[ST_ATTACHMENT_BACK_LEFT],
+                             &share, &release, &completion) &&
        !(stw_dev->callbacks.pfnPresentBuffers &&
          stw_dev->stw_winsys->compose))
       flags |= ST_FLUSH_WAIT;

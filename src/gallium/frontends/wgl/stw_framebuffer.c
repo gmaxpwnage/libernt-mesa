@@ -200,6 +200,9 @@ stw_framebuffer_release_locked(struct stw_framebuffer *fb,
 
    stw_st_destroy_framebuffer_locked(fb->drawable);
 
+   if (fb->swap_timer)
+      CloseHandle(fb->swap_timer);
+
    stw_framebuffer_unlock(fb);
 
    DeleteCriticalSection(&fb->mutex);
@@ -903,34 +906,36 @@ stw_framebuffer_present_locked(HDC hdc,
  * This is called just before issuing the buffer swap/present.
  * We query the current time and determine if we should sleep before
  * issuing the swap/present.
- * This is a bit of a hack and is certainly not very accurate but it
- * basically works.
  * This is for the WGL_ARB_swap_interval extension.
  */
 static void
 wait_swap_interval(struct stw_framebuffer *fb, int interval)
 {
-   /* Note: all time variables here are in units of microseconds */
-   int64_t cur_time = os_time_get_nano() / 1000;
+   const int64_t period = 1.0e9 / stw_dev->refresh_rate * interval;
+   const int64_t now = os_time_get_nano();
+   const int64_t due = fb->prev_swap_time + period;
 
-   if (fb->prev_swap_time != 0) {
-      /* Compute time since previous swap */
-      int64_t delta = cur_time - fb->prev_swap_time;
-      int64_t min_swap_period =
-         1.0e6 / stw_dev->refresh_rate * interval;
-
-      /* If time since last swap is less than wait period, wait.
-       * Note that it's possible for the delta to be negative because of
-       * rollover.  See https://bugs.freedesktop.org/show_bug.cgi?id=102241
-       */
-      if ((delta >= 0) && (delta < min_swap_period)) {
-         float fudge = 1.75f;  /* emperical fudge factor */
-         int64_t wait = (min_swap_period - delta) * fudge;
-         os_time_sleep(wait);
-      }
+   /* The first frame, or one so late that its turn is over: count from here */
+   if (now - due > period || due - now > 2 * period) {
+      fb->prev_swap_time = now;
+      return;
    }
 
-   fb->prev_swap_time = cur_time;
+   if (now < due) {
+      const LARGE_INTEGER wait = { .QuadPart = -MAX2((due - now) / 100, 1) };
+
+      if (!fb->swap_timer)
+         fb->swap_timer = CreateWaitableTimerExW(NULL, NULL,
+                                                 CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                                 TIMER_ALL_ACCESS);
+      if (fb->swap_timer &&
+          SetWaitableTimer(fb->swap_timer, &wait, 0, NULL, NULL, FALSE))
+         WaitForSingleObject(fb->swap_timer, INFINITE);
+      else
+         os_time_sleep((due - now) / 1000);
+   }
+
+   fb->prev_swap_time = due;
 }
 
 BOOL

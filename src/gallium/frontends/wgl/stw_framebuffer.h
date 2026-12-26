@@ -139,6 +139,7 @@ struct stw_framebuffer
    /* For WGL_EXT_swap_control */
    int swap_interval;
    int64_t prev_swap_time;
+   HANDLE swap_timer;
 
 #ifdef _GAMING_XBOX
    /* For the WndProc hook chain */
