@@ -3051,6 +3051,7 @@ INSTR1(DSYPP_MACRO)
 INSTR1F(3D, DSX)
 INSTR1F(3D, DSY)
 INSTR1(RGETPOS)
+INSTR0(RGETINFO)
 
 static inline struct ir3_instruction *
 ir3_SAM(struct ir3_builder *build, opc_t opc, type_t type, unsigned wrmask,

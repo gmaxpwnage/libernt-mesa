@@ -877,6 +877,7 @@ struct ir3_shader_variant {
     * VkPipelineMultisampleStateCreateInfo->sampleShadingEnable forcing it.
     */
    bool sample_shading;
+   bool frag_coord_at_center;
 
    bool post_depth_coverage;
 

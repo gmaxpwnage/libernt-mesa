@@ -2947,6 +2947,14 @@ emit_intrinsic(struct ir3_context *ctx, nir_intrinsic_instr *intr)
 
       break;
    }
+   case nir_intrinsic_load_rasterization_samples_amd: {
+      struct ir3_instruction *info = ir3_RGETINFO(b);
+
+      __ssa_dst(info)->wrmask = 0x8;
+      info->cat5.type = TYPE_U32;
+      ir3_split_dest(b, dst, info, 3, 1);
+      break;
+   }
    case nir_intrinsic_load_persp_center_rhw_ir3:
       if (!ctx->ij[IJ_PERSP_CENTER_RHW]) {
          ctx->ij[IJ_PERSP_CENTER_RHW] =
@@ -6276,6 +6284,8 @@ ir3_compile_shader_nir(struct ir3_compiler *compiler,
    }
 
    ctx->so->sample_shading = ctx->s->info.fs.uses_sample_shading;
+   ctx->so->frag_coord_at_center = ctx->so->type == MESA_SHADER_FRAGMENT &&
+                                   ctx->s->info.fs.frag_coord_at_center;
 
    so->constlen = ir3_constlen(so);
 

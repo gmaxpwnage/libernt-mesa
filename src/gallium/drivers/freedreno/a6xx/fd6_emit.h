@@ -457,4 +457,17 @@ fd6_emit_ib(fd_cs &cs, struct fd_ringbuffer *target)
    }
 }
 
+template <chip CHIP>
+static inline void
+fd6_emit_dest_msaa(fd_crb &crb, const struct pipe_framebuffer_state *pfb,
+                   bool whole_pixels)
+{
+   enum a3xx_msaa_samples samples = fd_msaa_samples(pfb->samples);
+   bool disable = whole_pixels || samples == MSAA_ONE;
+
+   crb.add(A6XX_TPL1_DEST_MSAA_CNTL(.samples = samples, .msaa_disable = disable));
+   crb.add(GRAS_SC_DEST_MSAA_CNTL(CHIP, .samples = samples, .msaa_disable = disable));
+   crb.add(A6XX_RB_DEST_MSAA_CNTL(.samples = samples, .msaa_disable = disable));
+}
+
 #endif /* FD6_EMIT_H */

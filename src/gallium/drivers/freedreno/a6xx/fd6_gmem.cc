@@ -1078,27 +1078,21 @@ emit_binning_pass(fd_cs &cs, struct fd_batch *batch) assert_dt
 /* nregs: 7 */
 template <chip CHIP>
 static void
-emit_msaa(fd_crb &crb, unsigned nr)
+emit_msaa(fd_crb &crb, const struct pipe_framebuffer_state *pfb)
 {
-   enum a3xx_msaa_samples samples = fd_msaa_samples(nr);
+   enum a3xx_msaa_samples samples = fd_msaa_samples(pfb->samples);
+   unsigned raster = util_logbase2(util_framebuffer_get_raster_samples(pfb));
 
-   crb.add(A6XX_TPL1_RAS_MSAA_CNTL(.samples = samples));
-   crb.add(A6XX_TPL1_DEST_MSAA_CNTL(
-      .samples = samples,
-      .msaa_disable = (samples == MSAA_ONE),
-   ));
+   /* With bit 3 the samples of the rasterizer do not depend on those of the
+    * destination. There are never more than four.
+    */
+   if (pfb->forced_samples)
+      raster = 8 | MIN2(raster, 2);
 
-   crb.add(GRAS_SC_RAS_MSAA_CNTL(CHIP, .samples = samples));
-   crb.add(GRAS_SC_DEST_MSAA_CNTL(CHIP,
-      .samples = samples,
-      .msaa_disable = (samples == MSAA_ONE),
-   ));
-
-   crb.add(A6XX_RB_RAS_MSAA_CNTL(.samples = samples));
-   crb.add(A6XX_RB_DEST_MSAA_CNTL(
-      .samples = samples,
-      .msaa_disable = (samples == MSAA_ONE),
-   ));
+   crb.add(A6XX_TPL1_RAS_MSAA_CNTL(.dword = raster));
+   crb.add(GRAS_SC_RAS_MSAA_CNTL(CHIP, .dword = raster));
+   crb.add(A6XX_RB_RAS_MSAA_CNTL(.dword = raster));
+   fd6_emit_dest_msaa<CHIP>(crb, pfb, false);
 
    crb.add(A6XX_RB_RESOLVE_GMEM_BUFFER_INFO(.samples = samples));
 }
@@ -1239,7 +1233,7 @@ fd6_emit_tile_init(struct fd_batch *batch) assert_dt
    with_crb (cs, 150) {
       emit_zs<CHIP>(crb, &pfb->zsbuf, batch->gmem_state);
       emit_mrt<CHIP>(crb, pfb, batch->gmem_state);
-      emit_msaa<CHIP>(crb, pfb->samples);
+      emit_msaa<CHIP>(crb, pfb);
    }
 
    patch_fb_read_gmem<CHIP>(batch);
@@ -1357,7 +1351,7 @@ fd6_emit_tile_prep(struct fd_batch *batch, const struct fd_tile *tile)
    with_crb (cs, 150) {
       emit_zs<CHIP>(crb, &pfb->zsbuf, batch->gmem_state);
       emit_mrt<CHIP>(crb, pfb, batch->gmem_state);
-      emit_msaa<CHIP>(crb, pfb->samples);
+      emit_msaa<CHIP>(crb, pfb);
    }
 
    if (use_hw_binning(batch)) {
@@ -2156,7 +2150,7 @@ fd6_emit_sysmem_prep(struct fd_batch *batch) assert_dt
    with_crb (cs, 150) {
       emit_zs<CHIP>(crb, &pfb->zsbuf, NULL);
       emit_mrt<CHIP>(crb, pfb, NULL);
-      emit_msaa<CHIP>(crb, pfb->samples);
+      emit_msaa<CHIP>(crb, pfb);
    }
 
    emit_common_init<CHIP>(cs, batch);

@@ -55,7 +55,7 @@ __fd6_setup_rasterizer_stateobj(struct fd_context *ctx,
                  .front_cw = !cso->front_ccw,
                  .linehalfwidth = cso->line_width / 2.0f,
                  .poly_offset = cso->offset_tri,
-                 .line_mode = cso->multisample ? RECTANGULAR : BRESENHAM,
+                 .line_mode = cso->line_rectangular ? RECTANGULAR : BRESENHAM,
            )
    );
 

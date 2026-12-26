@@ -253,7 +253,7 @@ get_program_state(struct fd_context *ctx, const struct pipe_draw_info *info)
     * by not initializing these inline:
     */
    key.key.ucp_enables = ctx->rasterizer->clip_plane_enable;
-   key.key.msaa = (ctx->framebuffer.samples > 1);
+   key.key.msaa = util_framebuffer_get_raster_samples(&ctx->framebuffer) > 1;
    key.key.rasterflat = ctx->rasterizer->flatshade;
 
    if (unlikely(ctx->screen->driconf.dual_color_blend_by_location)) {
@@ -293,6 +293,33 @@ get_program_state(struct fd_context *ctx, const struct pipe_draw_info *info)
    }
 
    return fd6_ctx->prog;
+}
+
+/* Aliased lines on a multisampled target cover all samples of a pixel alike. */
+template <fd6_pipeline_type PIPELINE>
+static bool
+draws_whole_pixel_lines(struct fd_context *ctx, const struct pipe_draw_info *info)
+   assert_dt
+{
+   if (!ctx->rasterizer->line_whole_pixels || ctx->framebuffer.samples <= 1)
+      return false;
+
+   if (PIPELINE == HAS_TESS_GS) {
+      if (ctx->prog.gs) {
+         struct shader_info *gs_info =
+               ir3_get_shader_info((struct ir3_shader_state *)ctx->prog.gs);
+         return u_reduced_prim(gs_info->gs.output_primitive) == MESA_PRIM_LINES;
+      }
+
+      if (info->mode == MESA_PRIM_PATCHES) {
+         struct shader_info *ds_info =
+               ir3_get_shader_info((struct ir3_shader_state *)ctx->prog.ds);
+         return ds_info->tess._primitive_mode == TESS_PRIMITIVE_ISOLINES &&
+                !ds_info->tess.point_mode;
+      }
+   }
+
+   return u_reduced_prim((enum mesa_prim)info->mode) == MESA_PRIM_LINES;
 }
 
 template <chip CHIP>
@@ -447,7 +474,13 @@ draw_vbos(struct fd_context *ctx, const struct pipe_draw_info *info,
       ctx->batch->tessellation = true;
    }
 
-   with_crb (cs, 3) {
+   with_crb (cs, 6) {
+      bool whole_pixel_lines = draws_whole_pixel_lines<PIPELINE>(ctx, info);
+      if (ctx->last.dirty || (ctx->last.whole_pixel_lines != whole_pixel_lines)) {
+         fd6_emit_dest_msaa<CHIP>(crb, &ctx->framebuffer, whole_pixel_lines);
+         ctx->last.whole_pixel_lines = whole_pixel_lines;
+      }
+
       uint32_t index_start = is_indexed(DRAW) ? draws[0].index_bias : draws[0].start;
       if (ctx->last.dirty || (ctx->last.index_start != index_start)) {
          crb.add(A6XX_VFD_INDEX_OFFSET(index_start));

@@ -1066,6 +1066,8 @@ emit_fs_inputs(fd_crb &crb, const struct program_builder *b)
 
    bool sample_shading = fs->sample_shading;
    bool enable_varyings = fs->total_in > 0;
+   enum a6xx_fragcoord_sample_mode fragcoord_mode =
+      sample_shading && !fs->frag_coord_at_center ? FRAGCOORD_SAMPLE : FRAGCOORD_CENTER;
 
    samp_id_regid   = ir3_find_sysval_regid(fs, SYSTEM_VALUE_SAMPLE_ID);
    smask_in_regid  = ir3_find_sysval_regid(fs, SYSTEM_VALUE_SAMPLE_MASK_IN);
@@ -1216,13 +1218,13 @@ emit_fs_inputs(fd_crb &crb, const struct program_builder *b)
       .postdepthcoverage     = fs->post_depth_coverage,
       .faceness              = fs->frag_face,
       .sampleid              = VALIDREG(samp_id_regid),
-      .fragcoordsamplemode   = sample_shading ? FRAGCOORD_SAMPLE : FRAGCOORD_CENTER,
+      .fragcoordsamplemode   = fragcoord_mode,
       .centerrhw             = VALIDREG(ij_regid[IJ_PERSP_CENTER_RHW])
    ));
    crb.add(A6XX_RB_PS_SAMPLEFREQ_CNTL(sample_shading));
    crb.add(GRAS_LRZ_PS_INPUT_CNTL(CHIP,
       .sampleid              = VALIDREG(samp_id_regid),
-      .fragcoordsamplemode   = sample_shading ? FRAGCOORD_SAMPLE : FRAGCOORD_CENTER,
+      .fragcoordsamplemode   = fragcoord_mode,
    ));
    crb.add(A6XX_GRAS_LRZ_PS_SAMPLEFREQ_CNTL(sample_shading));
 }
