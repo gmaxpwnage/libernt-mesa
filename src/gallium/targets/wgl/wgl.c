@@ -89,6 +89,9 @@
 #ifdef GALLIUM_CROCUS
 #include "crocus/d3dkmt/crocus_d3dkmt_public.h"
 #endif
+#ifdef GALLIUM_FREEDRENO
+#include "freedreno/libernt/freedreno_libernt_public.h"
+#endif
 
 static struct stw_winsys stw_winsys;
 
@@ -109,6 +112,9 @@ static bool use_v3d = false;
 #endif
 #ifdef GALLIUM_CROCUS
 static bool use_crocus = false;
+#endif
+#ifdef GALLIUM_FREEDRENO
+static bool use_freedreno = false;
 #endif
 
 static const char *created_driver_name = NULL;
@@ -311,6 +317,13 @@ wgl_screen_create_by_name(HDC hDC, const char* driver, struct sw_winsys *winsys)
          use_crocus = true;
    }
 #endif
+#ifdef GALLIUM_FREEDRENO
+   if (strcmp(driver, "freedreno") == 0) {
+      screen = freedreno_libernt_screen_create();
+      if (screen)
+         use_freedreno = true;
+   }
+#endif
 #ifdef GALLIUM_SOFTPIPE
    if (strcmp(driver, "softpipe") == 0) {
       screen = softpipe_create_screen(winsys);
@@ -340,6 +353,9 @@ wgl_screen_create(HDC hDC)
 #endif
 #ifdef GALLIUM_CROCUS
       sw_only ? "" : "crocus",
+#endif
+#ifdef GALLIUM_FREEDRENO
+      sw_only ? "" : "freedreno",
 #endif
 #ifdef GALLIUM_D3D12
       sw_only ? "" : "d3d12",
@@ -371,6 +387,10 @@ wgl_screen_create(HDC hDC)
 #endif
 #ifdef GALLIUM_CROCUS
          if (use_crocus)
+            winsys->destroy(winsys);
+#endif
+#ifdef GALLIUM_FREEDRENO
+         if (use_freedreno)
             winsys->destroy(winsys);
 #endif
 #ifdef GALLIUM_V3D
@@ -454,6 +474,12 @@ wgl_present(struct pipe_screen *screen,
       return;
    }
 #endif
+#ifdef GALLIUM_FREEDRENO
+   if (use_freedreno) {
+      freedreno_libernt_present(ctx, res, hDC);
+      return;
+   }
+#endif
 
 #ifdef GALLIUM_SOFTPIPE
    winsys = softpipe_screen(screen)->winsys,
@@ -474,6 +500,9 @@ wgl_get_adapter_luid(struct pipe_screen* screen,
    if (
 #ifdef GALLIUM_LLVMPIPE
        use_llvmpipe &&
+#endif
+#ifdef GALLIUM_FREEDRENO
+       !use_freedreno &&
 #endif
        wgl_softgpu_kmt_ready()) {
       *adapter_luid = wgl_softgpu_get_luid();
@@ -749,10 +778,15 @@ wgl_softgpu_kmt_init_once(void)
       query.Type = KMTQAITYPE_ADAPTERTYPE;
       query.pPrivateDriverData = &adapter_type;
       query.PrivateDriverDataSize = sizeof(adapter_type);
-      if (!found &&
-          D3DKMTQueryAdapterInfo(&query) >= 0 &&
-          adapter_type.SoftwareDevice &&
-          adapter_type.RenderSupported) {
+      bool wanted = D3DKMTQueryAdapterInfo(&query) >= 0 &&
+                    adapter_type.SoftwareDevice &&
+                    adapter_type.RenderSupported;
+#ifdef GALLIUM_FREEDRENO
+      /* The GPU can use the memory of the window's adapter, whichever it is. */
+      if (use_freedreno)
+         wanted = !memcmp(&infos[i].AdapterLuid, &stw_dev->AdapterLuid, sizeof(LUID));
+#endif
+      if (!found && wanted) {
          chosen = infos[i];
          found = true;
       } else {
@@ -934,7 +968,14 @@ wgl_softgpu_create_shared_texture(struct pipe_screen *screen,
 
    struct pipe_resource layout = *templ;
    layout.bind |= PIPE_BIND_RENDER_TARGET | PIPE_BIND_SHARED | PIPE_BIND_DISPLAY_TARGET;
-   struct pipe_resource *res = screen->resource_from_handle(
+   struct pipe_resource *res;
+#ifdef GALLIUM_FREEDRENO
+   if (use_freedreno)
+      res = freedreno_libernt_import(screen, &layout, ext.data, ext.size, stride,
+                                     ext.destroy, holder);
+   else
+#endif
+   res = screen->resource_from_handle(
       screen, &layout, &whandle, PIPE_HANDLE_USAGE_FRAMEBUFFER_WRITE);
    if (!res) {
       wgl_softgpu_destroy_shared_alloc(holder);
@@ -972,6 +1013,9 @@ wgl_shared_texture_create(struct pipe_screen *screen,
 #ifdef GALLIUM_SOFTPIPE
        strcmp(created_driver_name ? created_driver_name : "", "softpipe") == 0 ||
 #endif
+#ifdef GALLIUM_FREEDRENO
+       use_freedreno ||
+#endif
        false) {
       resource = wgl_softgpu_create_shared_texture(screen, templ, scanout, &global_share);
       *share = (HANDLE)(uintptr_t)global_share;
@@ -1003,6 +1047,10 @@ wgl_signal_completion(struct pipe_screen *screen,
       screen->fence_reference(screen, &fence, NULL);
       return complete;
    }
+#endif
+#ifdef GALLIUM_FREEDRENO
+   if (use_freedreno)
+      return freedreno_libernt_signal(context, event);
 #endif
 #if defined(GALLIUM_LLVMPIPE) || defined(GALLIUM_SOFTPIPE)
    context->flush(context, &fence, PIPE_FLUSH_END_OF_FRAME);
@@ -1057,6 +1105,10 @@ wgl_can_compose(void)
 #ifdef GALLIUM_CROCUS
    if (use_crocus)
       return true;
+#endif
+#ifdef GALLIUM_FREEDRENO
+   if (use_freedreno)
+      return wgl_softgpu_kmt_ready();
 #endif
 #ifdef GALLIUM_LLVMPIPE
    if (use_llvmpipe)
