@@ -121,11 +121,23 @@ struct tu_cs
    tu_crb crb(uint32_t nregs);
 };
 
+#if TU_BREADCRUMBS_ENABLED || !DETECT_OS_WINDOWS
 void
 tu_breadcrumbs_init(struct tu_device *device);
 
 void
 tu_breadcrumbs_finish(struct tu_device *device);
+#else
+static inline void
+tu_breadcrumbs_init(struct tu_device *device)
+{
+}
+
+static inline void
+tu_breadcrumbs_finish(struct tu_device *device)
+{
+}
+#endif
 
 void
 tu_cs_init(struct tu_cs *cs,

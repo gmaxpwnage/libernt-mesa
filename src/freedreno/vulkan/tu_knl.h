@@ -138,6 +138,8 @@ struct tu_knl {
                        enum tu_bo_alloc_flags flags,
                        struct tu_sparse_vma *lazy_vma,
                        const char *name);
+   VkResult (*bo_init_host)(struct tu_device *dev, struct vk_object_base *base,
+                            struct tu_bo **out_bo, uint64_t size, void *memory);
    VkResult (*bo_init_dmabuf)(struct tu_device *dev, struct tu_bo **out_bo,
                               uint64_t size, enum tu_bo_alloc_flags flags, int prime_fd);
    int (*bo_export_dmabuf)(struct tu_device *dev, struct tu_bo *bo);
@@ -262,6 +264,8 @@ void tu_sparse_vma_finish(struct tu_device *device,
                           struct tu_sparse_vma *vma);
 
 VkResult tu_knl_kgsl_load(struct tu_instance *instance, int fd);
+VkResult tu_knl_libernt_load(struct tu_instance *instance);
+void tu_knl_libernt_close(int fd);
 
 struct _drmVersion;
 VkResult tu_knl_drm_msm_load(struct tu_instance *instance,

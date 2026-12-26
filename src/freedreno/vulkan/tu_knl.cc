@@ -336,7 +336,9 @@ tu_queue_submit(struct tu_queue *queue, void *submit,
 VkResult
 tu_enumerate_devices(struct vk_instance *vk_instance)
 {
-#ifdef TU_HAS_KGSL
+#ifdef TU_HAS_LIBERNT
+   return tu_knl_libernt_load(container_of(vk_instance, struct tu_instance, vk));
+#elif defined(TU_HAS_KGSL)
    struct tu_instance *instance =
       container_of(vk_instance, struct tu_instance, vk);
 
@@ -367,6 +369,7 @@ tu_enumerate_devices(struct vk_instance *vk_instance)
 #endif
 }
 
+#ifndef TU_HAS_LIBERNT
 /**
  * Enumeration entrypoint for drm devices
  */
@@ -491,3 +494,4 @@ out:
 
    return result;
 }
+#endif

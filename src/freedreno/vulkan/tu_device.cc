@@ -143,6 +143,9 @@ static const struct vk_instance_extension_table tu_instance_extensions_supported
 #ifdef VK_USE_PLATFORM_WAYLAND_KHR
    .KHR_wayland_surface                 = true,
 #endif
+#ifdef VK_USE_PLATFORM_WIN32_KHR
+   .KHR_win32_surface                   = true,
+#endif
 #ifdef VK_USE_PLATFORM_XCB_KHR
    .KHR_xcb_surface                     = true,
 #endif
@@ -176,6 +179,12 @@ is_kgsl(struct tu_instance *instance)
    return strcmp(instance->knl->name, "kgsl") == 0;
 }
 
+static bool
+is_drm(struct tu_instance *instance)
+{
+   return !is_kgsl(instance) && !instance->knl->bo_init_host;
+}
+
 static bool tu_has_multiview(const struct tu_physical_device *device)
 {
    return device->info->props.has_hw_multiview || TU_DEBUG(NOCONFORM);
@@ -192,6 +201,7 @@ get_device_extensions(const struct tu_physical_device *device,
                       struct vk_device_extension_table *ext)
 {
    bool has_gralloc = vk_android_get_ugralloc() != NULL;
+   const bool has_fds = !DETECT_OS_WINDOWS;
    /* device->has_raytracing contains the value of the SW fuse. If the
     * device doesn't have a fuse (i.e. a740), we have to ignore it because
     * kgsl returns false. If it does have a fuse, enable raytracing if the
@@ -223,11 +233,11 @@ get_device_extensions(const struct tu_physical_device *device,
       .KHR_dynamic_rendering = true,
       .KHR_dynamic_rendering_local_read = true,
       .KHR_external_fence = true,
-      .KHR_external_fence_fd = true,
+      .KHR_external_fence_fd = has_fds,
       .KHR_external_memory = true,
-      .KHR_external_memory_fd = true,
+      .KHR_external_memory_fd = has_fds,
       .KHR_external_semaphore = true,
-      .KHR_external_semaphore_fd = true,
+      .KHR_external_semaphore_fd = has_fds,
       .KHR_format_feature_flags2 = true,
       .KHR_fragment_shading_rate = device->info->props.has_attachment_shading_rate,
       .KHR_get_memory_requirements2 = true,
@@ -326,7 +336,8 @@ get_device_extensions(const struct tu_physical_device *device,
       .EXT_extended_dynamic_state = true,
       .EXT_extended_dynamic_state2 = true,
       .EXT_extended_dynamic_state3 = true,
-      .EXT_external_memory_dma_buf = true,
+      .EXT_external_memory_dma_buf = has_fds,
+      .EXT_external_memory_host = device->instance->knl->bo_init_host != NULL,
       .EXT_filter_cubic = device->info->props.has_tex_filter_cubic,
       .EXT_fragment_density_map = true,
       .EXT_fragment_density_map_offset = true,
@@ -337,7 +348,7 @@ get_device_extensions(const struct tu_physical_device *device,
       .EXT_host_image_copy = true,
       .EXT_host_query_reset = true,
       .EXT_image_2d_view_of_3d = true,
-      .EXT_image_drm_format_modifier = true,
+      .EXT_image_drm_format_modifier = has_fds,
       .EXT_image_robustness = true,
       .EXT_image_view_min_lod = true,
       .EXT_index_type_uint8 = true,
@@ -346,14 +357,14 @@ get_device_extensions(const struct tu_physical_device *device,
       .EXT_legacy_vertex_attributes = true,
       .EXT_line_rasterization = true,
       .EXT_load_store_op_none = true,
-      .EXT_map_memory_placed = true,
+      .EXT_map_memory_placed = has_fds,
       .EXT_memory_budget = true,
       .EXT_multi_draw = true,
       .EXT_multisampled_render_to_single_sampled = true,
       .EXT_mutable_descriptor_type = true,
       .EXT_nested_command_buffer = true,
       .EXT_non_seamless_cube_map = true,
-      .EXT_physical_device_drm = !is_kgsl(device->instance),
+      .EXT_physical_device_drm = is_drm(device->instance),
       .EXT_pipeline_creation_cache_control = true,
       .EXT_pipeline_creation_feedback = true,
 #ifdef TU_USE_WSI_PLATFORM
@@ -779,9 +790,9 @@ tu_get_features(struct tu_physical_device *pdevice,
    features->legacyDithering = true;
 
    /* VK_EXT_map_memory_placed */
-   features->memoryMapPlaced = true;
+   features->memoryMapPlaced = pdevice->vk.supported_extensions.EXT_map_memory_placed;
    features->memoryMapRangePlaced = false;
-   features->memoryUnmapReserve = true;
+   features->memoryUnmapReserve = pdevice->vk.supported_extensions.EXT_map_memory_placed;
 
    /* VK_EXT_multi_draw */
    features->multiDraw = true;
@@ -929,9 +940,10 @@ tu_get_physical_device_properties_1_1(struct tu_physical_device *pdevice,
 {
    memcpy(p->deviceUUID, pdevice->device_uuid, VK_UUID_SIZE);
    memcpy(p->driverUUID, pdevice->driver_uuid, VK_UUID_SIZE);
-   memset(p->deviceLUID, 0, VK_LUID_SIZE);
-   p->deviceNodeMask = 0;
-   p->deviceLUIDValid = false;
+   STATIC_ASSERT(sizeof(pdevice->adapter_luid) == VK_LUID_SIZE);
+   memcpy(p->deviceLUID, &pdevice->adapter_luid, VK_LUID_SIZE);
+   p->deviceNodeMask = pdevice->adapter_luid ? 1 : 0;
+   p->deviceLUIDValid = pdevice->adapter_luid != 0;
 
    p->subgroupSize =
       pdevice->expose_double_threadsize ? pdevice->info->threadsize_base * 2 : pdevice->info->threadsize_base;
@@ -1428,6 +1440,9 @@ tu_get_properties(struct tu_physical_device *pdevice,
    os_get_page_size(&os_page_size);
    props->minPlacedMemoryMapAlignment = os_page_size;
 
+   /* VK_EXT_external_memory_host */
+   props->minImportedHostPointerAlignment = os_page_size;
+
    /* VK_EXT_multi_draw */
    props->maxMultiDrawCount = 2048;
 
@@ -1758,7 +1773,8 @@ tu_physical_device_init(struct tu_physical_device *device,
 
    device->expose_double_threadsize = info.props.supports_double_threadsize && !instance->drirc.misc.restrict_subgroup_size_64;
 
-   device->level1_dcache_size = util_cache_granularity();
+   /* Windows keeps the cache type register from programs. */
+   device->level1_dcache_size = DETECT_OS_WINDOWS ? 0 : util_cache_granularity();
    device->has_cached_non_coherent_memory =
       device->level1_dcache_size > 0 && !DETECT_ARCH_ARM;
    device->preferred_uncached_as_cached_index = -1;
@@ -1896,7 +1912,11 @@ tu_physical_device_finish(struct tu_physical_device *device)
    tu_wsi_finish(device);
 #endif
 
+#ifdef TU_HAS_LIBERNT
+   tu_knl_libernt_close(device->local_fd);
+#else
    close(device->local_fd);
+#endif
    if (device->master_fd != -1)
       close(device->master_fd);
 
@@ -1973,8 +1993,10 @@ tu_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
       return vk_error(NULL, result);
    }
 
+#ifndef TU_HAS_LIBERNT
    instance->vk.physical_devices.try_create_for_drm =
       tu_physical_device_try_create;
+#endif
    instance->vk.physical_devices.enumerate = tu_enumerate_devices;
    instance->vk.physical_devices.destroy = tu_destroy_physical_device;
 
@@ -2918,7 +2940,7 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
       tu_memory_trace_init(device);
 
    /* kgsl is not a drm device: */
-   if (!is_kgsl(physical_device->instance) && (device->fd >= 0))
+   if (is_drm(physical_device->instance) && (device->fd >= 0))
       vk_device_set_drm_fd(&device->vk, device->fd);
 
    struct tu6_global *global = NULL;
@@ -3145,7 +3167,7 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
 
    device->perfcntrs = fd_perfcntr_state_alloc(
       &physical_device->dev_id,
-      is_kgsl(physical_device->instance) ? -1 : device->fd);
+      is_drm(physical_device->instance) ? device->fd : -1);
 
    device->autotune = new tu_autotune(device, result);
    if (result != VK_SUCCESS)
@@ -3725,6 +3747,10 @@ tu_AllocateMemory(VkDevice _device,
 #else
       result = VK_ERROR_FEATURE_NOT_PRESENT;
 #endif
+   } else if (mem->vk.host_ptr) {
+      result = device->instance->knl->bo_init_host(
+         device, &mem->vk.base, &mem->bo, pAllocateInfo->allocationSize,
+         mem->vk.host_ptr);
    } else {
       uint64_t client_address = 0;
 
@@ -4440,6 +4466,29 @@ tu_GetMemoryFdPropertiesKHR(VkDevice _device,
    assert(handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);
    pMemoryFdProperties->memoryTypeBits =
       (1 << device->physical_device->memory.non_lazy_type_count) - 1;
+   return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+tu_GetMemoryHostPointerPropertiesEXT(
+   VkDevice _device,
+   VkExternalMemoryHandleTypeFlagBits handleType,
+   const void *pHostPointer,
+   VkMemoryHostPointerPropertiesEXT *pMemoryHostPointerProperties)
+{
+   VK_FROM_HANDLE(tu_device, device, _device);
+   const struct tu_physical_device *pdevice = device->physical_device;
+   const VkMemoryPropertyFlags coherent =
+      VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+
+   assert(handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT);
+
+   /* The program's memory is cached, and the GPU takes part in that. */
+   pMemoryHostPointerProperties->memoryTypeBits = 0;
+   for (uint32_t i = 0; i < pdevice->memory.non_lazy_type_count; i++) {
+      if ((pdevice->memory.types[i] & coherent) == coherent)
+         pMemoryHostPointerProperties->memoryTypeBits |= 1u << i;
+   }
    return VK_SUCCESS;
 }
 

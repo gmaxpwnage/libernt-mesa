@@ -24,6 +24,10 @@ if(MESA_ZINK)
     list(APPEND _mesa_driconf_inputs
         "${PROJECT_SOURCE_DIR}/src/gallium/drivers/zink/00-zink-defaults.conf")
 endif()
+if(MESA_TURNIP)
+    list(APPEND _mesa_driconf_inputs
+        "${PROJECT_SOURCE_DIR}/src/freedreno/vulkan/00-turnip-defaults.conf")
+endif()
 if(MESA_DOZEN)
     list(APPEND _mesa_driconf_inputs
         "${PROJECT_SOURCE_DIR}/src/microsoft/vulkan/00-dzn-defaults.conf")
@@ -277,7 +281,9 @@ mesa_generate(
     DEPENDS
         "${_mesa_vk_util}/vk_icd_gen.py"
         "${_mesa_vk_xml}" "${Python3_EXECUTABLE}")
+endif()
 
+if(MESA_LAVAPIPE OR MESA_TURNIP)
 set(_mesa_radix_dir "${_mesa_vk_runtime}/radix_sort/shaders")
 set(_mesa_radix_deps
     "${_mesa_radix_dir}/bufref.h"

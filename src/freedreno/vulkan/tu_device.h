@@ -110,6 +110,9 @@ struct tu_physical_device
    int kgsl_dma_fd;
    enum tu_kgsl_dma_type kgsl_dma_type;
 
+   /* What Windows knows the adapter by, 0 on other systems */
+   uint64_t adapter_luid;
+
    uint32_t gmem_size;
    uint64_t gmem_base;
 

@@ -38,7 +38,8 @@ tu_wsi_init(struct tu_physical_device *physical_device)
 {
    VkResult result;
 
-   const struct wsi_device_options options = { .sw_device = false };
+   /* Windows takes frames from memory the CPU sees. */
+   const struct wsi_device_options options = { .sw_device = DETECT_OS_WINDOWS };
    result = wsi_device_init(&physical_device->wsi_device,
                             tu_physical_device_to_handle(physical_device),
                             tu_wsi_proc_addr,
@@ -49,9 +50,12 @@ tu_wsi_init(struct tu_physical_device *physical_device)
    if (result != VK_SUCCESS)
       return result;
 
-   physical_device->wsi_device.supports_modifiers = true;
+   physical_device->wsi_device.supports_modifiers =
+      physical_device->vk.supported_extensions.EXT_image_drm_format_modifier;
    physical_device->wsi_device.can_present_on_device =
       tu_wsi_can_present_on_device;
+   if (DETECT_OS_WINDOWS)
+      physical_device->wsi_device.wants_linear = true;
 
    physical_device->vk.wsi_device = &physical_device->wsi_device;
 
