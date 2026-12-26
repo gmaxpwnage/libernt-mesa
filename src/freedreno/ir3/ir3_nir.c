@@ -483,7 +483,8 @@ ir3_nir_lower_io_vars_to_temporaries(nir_shader *s)
 }
 
 /**
- * Inserts an add of 0.5 to floating point array index values in texture coordinates.
+ * Rounds floating point array index values in texture coordinates to the
+ * nearest even layer, the hardware drops the fraction.
  */
 static bool
 ir3_nir_lower_array_sampler_cb(struct nir_builder *b, nir_instr *instr, void *_data)
@@ -507,7 +508,7 @@ ir3_nir_lower_array_sampler_cb(struct nir_builder *b, nir_instr *instr, void *_d
 
    assume(ncomp >= 1);
    nir_def *ai = nir_channel(b, src, ncomp - 1);
-   ai = nir_fadd_imm(b, ai, 0.5);
+   ai = nir_fround_even(b, ai);
    nir_src_rewrite(&tex->src[coord_idx].src,
                    nir_vector_insert_imm(b, src, ai, ncomp - 1));
    return true;
