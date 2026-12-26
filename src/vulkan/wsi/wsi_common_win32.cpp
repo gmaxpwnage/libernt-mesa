@@ -46,6 +46,7 @@
 extern "C" {
 #include "winddk_compat.h"
 #include <d3dkmthk.h>
+#include <dwmapi.h>
 #include <dwmframe.h>
 #include <drivers/directx/softgpu_2d_shared.h>
 }
@@ -130,6 +131,8 @@ struct wsi_win32_swapchain {
 #ifdef __LIBERNT__
    bool use_kmt_flip;
    bool alpha_premultiplied;
+   bool red_first;
+   ULONGLONG last_refresh;
 #endif
    struct wsi_win32_image     images[0];
 };
@@ -143,7 +146,9 @@ struct wsi_vk_kmt_state {
    D3DKMT_HANDLE adapter;
    D3DKMT_HANDLE device;
    LUID luid;
+   bool has_luid;
    PFN_DWMP_DX_PUBLISH_WINDOW_SURFACE publish_fn;
+   decltype(&DwmGetCompositionTimingInfo) timing_fn;
    bool ready;
 };
 
@@ -156,6 +161,9 @@ wsi_vk_kmt_init_once(void)
    HMODULE dwm_mod = LoadLibraryW(L"dwmapi.dll");
    if (!dwm_mod)
       return;
+
+   g_wsi_vk_kmt.timing_fn = (decltype(&DwmGetCompositionTimingInfo))
+      GetProcAddress(dwm_mod, "DwmGetCompositionTimingInfo");
 
    PFN_DWMP_DX_PUBLISH_WINDOW_SURFACE pub =
       (PFN_DWMP_DX_PUBLISH_WINDOW_SURFACE)GetProcAddress(dwm_mod, "DwmpDxPublishWindowSurface");
@@ -180,8 +188,9 @@ wsi_vk_kmt_init_once(void)
       query.PrivateDriverDataSize = sizeof(adapter_type);
       if (!found &&
           D3DKMTQueryAdapterInfo(&query) >= 0 &&
-          adapter_type.SoftwareDevice &&
-          adapter_type.RenderSupported) {
+          (g_wsi_vk_kmt.has_luid
+              ? memcmp(&infos[i].AdapterLuid, &g_wsi_vk_kmt.luid, sizeof(LUID)) == 0
+              : adapter_type.SoftwareDevice && adapter_type.RenderSupported)) {
          chosen = infos[i];
          found = true;
       } else {
@@ -215,6 +224,43 @@ wsi_vk_kmt_ready(void)
    return g_wsi_vk_kmt.ready;
 }
 
+static void
+wsi_win32_wait_for_vblank(HWND window)
+{
+   MONITORINFOEXW info = {};
+   D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME open = {};
+
+   info.cbSize = sizeof(info);
+   if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY), (MONITORINFO *)&info))
+      return;
+   STATIC_ASSERT(sizeof(open.DeviceName) == sizeof(info.szDevice));
+   memcpy(open.DeviceName, info.szDevice, sizeof(open.DeviceName));
+   if (D3DKMTOpenAdapterFromGdiDisplayName(&open) < 0)
+      return;
+
+   D3DKMT_WAITFORVERTICALBLANKEVENT wait = { open.hAdapter, 0, open.VidPnSourceId };
+   (void)D3DKMTWaitForVerticalBlankEvent(&wait);
+   D3DKMT_CLOSEADAPTER close_arg = { open.hAdapter };
+   (void)D3DKMTCloseAdapter(&close_arg);
+}
+
+/* FIFO shows one frame a refresh. A frame that comes late goes out at once. */
+static void
+wsi_win32_pace_fifo(struct wsi_win32_swapchain *chain)
+{
+   DWM_TIMING_INFO timing = {};
+
+   timing.cbSize = sizeof(timing);
+   (void)wsi_vk_kmt_ready();
+   if (!g_wsi_vk_kmt.timing_fn || FAILED(g_wsi_vk_kmt.timing_fn(NULL, &timing)))
+      return;
+   if (timing.cRefresh == chain->last_refresh) {
+      wsi_win32_wait_for_vblank(chain->wnd);
+      ++timing.cRefresh;
+   }
+   chain->last_refresh = timing.cRefresh;
+}
+
 static uint8_t *
 wsi_win32_alloc_image_shm(struct wsi_image *imagew, unsigned size)
 {
@@ -245,7 +291,7 @@ wsi_win32_alloc_image_shm(struct wsi_image *imagew, unsigned size)
    rt_info.Width = chain->extent.width;
    rt_info.Height = chain->extent.height;
    rt_info.Pitch = 0;
-   rt_info.Format = DWM_DX_FORMAT_B8G8R8A8_UNORM;
+   rt_info.Format = chain->red_first ? DWM_DX_FORMAT_R8G8B8A8_UNORM : DWM_DX_FORMAT_B8G8R8A8_UNORM;
 
    SOFTGPU_SWD3D_ALLOCATION_DATA sw_priv = {};
    sw_priv.Width = chain->extent.width;
@@ -260,7 +306,7 @@ wsi_win32_alloc_image_shm(struct wsi_image *imagew, unsigned size)
    sw_priv.BindFlags = 0x28u;
    sw_priv.MapFlags = 0u;
    sw_priv.MiscFlags = 0x2u;
-   sw_priv.Format = 87u;
+   sw_priv.Format = rt_info.Format;
    sw_priv.SampleCount = 1u;
    sw_priv.SampleQuality = 0u;
    sw_priv.MipLevels = 1u;
@@ -1110,6 +1156,8 @@ wsi_win32_queue_present(struct wsi_swapchain *drv_chain,
       return wsi_win32_queue_present_dxgi(chain, image, damage);
 
 #ifdef __LIBERNT__
+   if (chain->base.present_mode == VK_PRESENT_MODE_FIFO_KHR)
+      wsi_win32_pace_fifo(chain);
    if (image->kmt.shared_handle != NULL && g_wsi_vk_kmt.publish_fn != NULL) {
       if (!IsWindow(chain->wnd) || IsIconic(chain->wnd) || !IsWindowVisible(chain->wnd)) {
          wsi_win32_set_image_idle(chain, image);
@@ -1117,6 +1165,8 @@ wsi_win32_queue_present(struct wsi_swapchain *drv_chain,
       }
       ResetEvent(image->kmt.release_event);
       DWORD pub_flags = chain->alpha_premultiplied ? DWM_DX_PUBLISH_PREMULTIPLIED : 0;
+      if (chain->red_first)
+         pub_flags |= DWM_DX_PUBLISH_R8G8B8A8;
       HRESULT hr = g_wsi_vk_kmt.publish_fn(chain->wnd,
                                            g_wsi_vk_kmt.luid,
                                            image->kmt.shared_handle,
@@ -1140,6 +1190,14 @@ wsi_win32_queue_present(struct wsi_swapchain *drv_chain,
    char *dptr = (char *)image->sw.ppvBits;
 
    for (unsigned h = 0; h < chain->extent.height; h++) {
+#ifdef __LIBERNT__
+      if (chain->red_first) {
+         for (unsigned w = 0; w < chain->extent.width; w++) {
+            const uint32_t pixel = ((const uint32_t *)ptr)[w];
+            ((uint32_t *)dptr)[w] = (pixel & 0xff00ff00) | (pixel & 0xff) << 16 | (pixel >> 16 & 0xff);
+         }
+      } else
+#endif
       memcpy(dptr, ptr, chain->extent.width * 4);
       dptr += image->sw.bmp_row_pitch;
       ptr += image->base.row_pitches[0];
@@ -1282,12 +1340,14 @@ wsi_win32_surface_create_swapchain(
 #ifdef __LIBERNT__
    chain->alpha_premultiplied =
       (create_info->compositeAlpha == VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR);
+   chain->red_first = create_info->imageFormat == VK_FORMAT_R8G8B8A8_UNORM;
    if (!supports_dxgi &&
        wsi_device->sw &&
        wsi_device->has_import_memory_host &&
        !(WSI_DEBUG & WSI_DEBUG_NOSHM) &&
        num_images >= 2 &&
        (create_info->imageFormat == VK_FORMAT_B8G8R8A8_UNORM ||
+        create_info->imageFormat == VK_FORMAT_R8G8B8A8_UNORM ||
         create_info->imageFormat == VK_FORMAT_B8G8R8A8_SRGB) &&
        !GetPropW(surface->base.hwnd, L"ReactOS.Dwm.GpuOutput") &&
        wsi_vk_kmt_ready()) {
@@ -1426,6 +1486,16 @@ wsi_win32_init_wsi(struct wsi_device *wsi_device,
    wsi->physical_device = physical_device;
    wsi->alloc = alloc;
    wsi->wsi = wsi_device;
+
+#ifdef __LIBERNT__
+   {
+      VK_FROM_HANDLE(vk_physical_device, pdevice, physical_device);
+      if (pdevice->properties.deviceLUIDValid) {
+         memcpy(&g_wsi_vk_kmt.luid, pdevice->properties.deviceLUID, sizeof(LUID));
+         g_wsi_vk_kmt.has_luid = true;
+      }
+   }
+#endif
 
    if (!wsi_device->sw) {
       wsi->dxgi.factory = dxgi_get_factory(WSI_DEBUG & WSI_DEBUG_DXGI);
