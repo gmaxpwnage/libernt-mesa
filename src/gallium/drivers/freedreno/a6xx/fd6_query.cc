@@ -227,6 +227,8 @@ occlusion_predicate_result_resource(struct fd_acc_query *aq, struct fd_ringbuffe
 {
    fd_cs cs(ring);
 
+   cs.attach_bo(fd_resource(aq->prsc)->bo);
+
    /* This is a bit annoying but we need to turn the result into a one or
     * zero.. to do this use a CP_COND_WRITE to overwrite the result with
     * a one if it is non-zero.  This doesn't change the results if the
@@ -474,15 +476,40 @@ get_stats_type(struct fd_acc_query *aq)
 }
 
 template <chip CHIP>
+static void
+start_stats_counters(struct fd_batch *batch, fd_cs &cs, enum stats_type type)
+   assert_dt
+{
+   assert(type < ARRAY_SIZE(batch->pipeline_stats_queries_active));
+
+   if (!batch->pipeline_stats_queries_active[type])
+      fd6_event_write<CHIP>(batch->ctx, cs, stats_counter_events[type].start);
+   batch->pipeline_stats_queries_active[type]++;
+
+   if (type == STATS_PRIMITIVE)
+      batch->single_pass = true;
+}
+
+template <chip CHIP>
+static void
+stop_stats_counters(struct fd_batch *batch, fd_cs &cs, enum stats_type type)
+   assert_dt
+{
+   assert(type < ARRAY_SIZE(batch->pipeline_stats_queries_active));
+   assert(batch->pipeline_stats_queries_active[type] > 0);
+
+   batch->pipeline_stats_queries_active[type]--;
+   if (!batch->pipeline_stats_queries_active[type])
+      fd6_event_write<CHIP>(batch->ctx, cs, stats_counter_events[type].stop);
+}
+
+template <chip CHIP>
 static unsigned
-stats_counter_reg(struct fd_acc_query *aq)
+stats_counter_reg(unsigned index)
 {
 #define COUNTER_REG(name) __RBBM_PIPESTAT_ ## name <CHIP>({}).reg
 
-   if (aq->provider->query_type == PIPE_QUERY_PRIMITIVES_GENERATED)
-      return COUNTER_REG(CINVOCATIONS);
-
-   switch (aq->base.index) {
+   switch (index) {
    case PIPE_STAT_QUERY_IA_VERTICES:    return COUNTER_REG(IAVERTICES);
    case PIPE_STAT_QUERY_IA_PRIMITIVES:  return COUNTER_REG(IAPRIMITIVES);
    case PIPE_STAT_QUERY_VS_INVOCATIONS: return COUNTER_REG(VSINVOCATIONS);
@@ -501,6 +528,16 @@ stats_counter_reg(struct fd_acc_query *aq)
 }
 
 template <chip CHIP>
+static unsigned
+stats_counter_reg(struct fd_acc_query *aq)
+{
+   if (aq->provider->query_type == PIPE_QUERY_PRIMITIVES_GENERATED)
+      return stats_counter_reg<CHIP>(PIPE_STAT_QUERY_C_INVOCATIONS);
+
+   return stats_counter_reg<CHIP>(aq->base.index);
+}
+
+template <chip CHIP>
 static void
 pipeline_stats_resume(struct fd_acc_query *aq, struct fd_batch *batch)
    assert_dt
@@ -516,11 +553,7 @@ pipeline_stats_resume(struct fd_acc_query *aq, struct fd_batch *batch)
       .add(CP_REG_TO_MEM_0(.reg = reg, .cnt = 2, ._64b = true))
       .add(A5XX_CP_REG_TO_MEM_DEST(stats_sample(aq, start)));
 
-   assert(type < ARRAY_SIZE(batch->pipeline_stats_queries_active));
-
-   if (!batch->pipeline_stats_queries_active[type])
-      fd6_event_write<CHIP>(batch->ctx, cs, stats_counter_events[type].start);
-   batch->pipeline_stats_queries_active[type]++;
+   start_stats_counters<CHIP>(batch, cs, type);
 }
 
 template <chip CHIP>
@@ -539,12 +572,7 @@ pipeline_stats_pause(struct fd_acc_query *aq, struct fd_batch *batch)
       .add(CP_REG_TO_MEM_0(.reg = reg, .cnt = 2, ._64b = true))
       .add(A5XX_CP_REG_TO_MEM_DEST(stats_sample(aq, stop)));
 
-   assert(type < ARRAY_SIZE(batch->pipeline_stats_queries_active));
-   assert(batch->pipeline_stats_queries_active[type] > 0);
-
-   batch->pipeline_stats_queries_active[type]--;
-   if (batch->pipeline_stats_queries_active[type])
-      fd6_event_write<CHIP>(batch->ctx, cs, stats_counter_events[type].stop);
+   stop_stats_counters<CHIP>(batch, cs, type);
 
    /* result += stop - start: */
    fd_pkt7(cs, CP_MEM_TO_MEM, 9)
@@ -598,6 +626,99 @@ static const struct fd_acc_sample_provider pipeline_statistics_single = {
    .pause = pipeline_stats_pause<CHIP>,
    .result = pipeline_stats_result,
    .result_resource = pipeline_stats_result_resource,
+};
+
+struct PACKED fd6_all_stats_sample {
+   struct fd_acc_query_sample base;
+
+   struct {
+      uint64_t start, stop, result;
+   } stats[PIPE_STAT_QUERY_CS_INVOCATIONS + 1];
+};
+FD_DEFINE_CAST(fd_acc_query_sample, fd6_all_stats_sample);
+
+#define all_stats_sample(aq, field) \
+   fd_resource((aq)->prsc)->bo, __offsetof(struct fd6_all_stats_sample, field)
+
+template <chip CHIP>
+static void
+all_stats_resume(struct fd_acc_query *aq, struct fd_batch *batch) assert_dt
+{
+   fd_cs cs(batch->draw);
+
+   emit_counter_barrier<CHIP>(cs);
+
+   for (unsigned i = 0; i <= PIPE_STAT_QUERY_CS_INVOCATIONS; i++) {
+      fd_pkt7(cs, CP_REG_TO_MEM, 3)
+         .add(CP_REG_TO_MEM_0(.reg = stats_counter_reg<CHIP>(i), .cnt = 2, ._64b = true))
+         .add(A5XX_CP_REG_TO_MEM_DEST(all_stats_sample(aq, stats[i].start)));
+   }
+
+   start_stats_counters<CHIP>(batch, cs, STATS_PRIMITIVE);
+   start_stats_counters<CHIP>(batch, cs, STATS_FRAGMENT);
+   start_stats_counters<CHIP>(batch, cs, STATS_COMPUTE);
+}
+
+template <chip CHIP>
+static void
+all_stats_pause(struct fd_acc_query *aq, struct fd_batch *batch) assert_dt
+{
+   fd_cs cs(batch->draw);
+
+   emit_counter_barrier<CHIP>(cs);
+
+   for (unsigned i = 0; i <= PIPE_STAT_QUERY_CS_INVOCATIONS; i++) {
+      fd_pkt7(cs, CP_REG_TO_MEM, 3)
+         .add(CP_REG_TO_MEM_0(.reg = stats_counter_reg<CHIP>(i), .cnt = 2, ._64b = true))
+         .add(A5XX_CP_REG_TO_MEM_DEST(all_stats_sample(aq, stats[i].stop)));
+   }
+
+   stop_stats_counters<CHIP>(batch, cs, STATS_PRIMITIVE);
+   stop_stats_counters<CHIP>(batch, cs, STATS_FRAGMENT);
+   stop_stats_counters<CHIP>(batch, cs, STATS_COMPUTE);
+
+   for (unsigned i = 0; i <= PIPE_STAT_QUERY_CS_INVOCATIONS; i++) {
+      /* result += stop - start: */
+      fd_pkt7(cs, CP_MEM_TO_MEM, 9)
+         .add(CP_MEM_TO_MEM_0(
+            .neg_c = true,
+            ._double = true,
+            .wait_for_mem_writes = true
+         ))
+         .add(CP_MEM_TO_MEM_DST(all_stats_sample(aq, stats[i].result)))
+         .add(CP_MEM_TO_MEM_SRC_A(all_stats_sample(aq, stats[i].result)))
+         .add(CP_MEM_TO_MEM_SRC_B(all_stats_sample(aq, stats[i].stop)))
+         .add(CP_MEM_TO_MEM_SRC_C(all_stats_sample(aq, stats[i].start)));
+   }
+}
+
+static void
+all_stats_result(struct fd_acc_query *aq, struct fd_acc_query_sample *s,
+                 union pipe_query_result *result)
+{
+   struct fd6_all_stats_sample *as = fd6_all_stats_sample(s);
+
+   for (unsigned i = 0; i <= PIPE_STAT_QUERY_CS_INVOCATIONS; i++)
+      result->pipeline_statistics.counters[i] = as->stats[i].result;
+}
+
+static void
+all_stats_result_resource(struct fd_acc_query *aq, struct fd_ringbuffer *ring,
+                          enum pipe_query_value_type result_type, int index,
+                          struct fd_resource *dst, unsigned offset)
+{
+   copy_result(ring, result_type, dst, offset, fd_resource(aq->prsc),
+               __offsetof(struct fd6_all_stats_sample, stats[index].result));
+}
+
+template <chip CHIP>
+static const struct fd_acc_sample_provider pipeline_statistics = {
+   .query_type = PIPE_QUERY_PIPELINE_STATISTICS,
+   .size = sizeof(struct fd6_all_stats_sample),
+   .resume = all_stats_resume<CHIP>,
+   .pause = all_stats_pause<CHIP>,
+   .result = all_stats_result,
+   .result_resource = all_stats_result_resource,
 };
 
 struct PACKED fd6_primitives_sample {
@@ -702,8 +823,7 @@ primitives_emitted_pause(struct fd_acc_query *aq,
       }
    } else {
       accumultate_primitives_emitted(aq, cs, aq->base.index);
-      /* Only need primitives generated counts for the overflow queries: */
-      if (aq->provider->query_type == PIPE_QUERY_SO_OVERFLOW_PREDICATE)
+      if (aq->provider->query_type != PIPE_QUERY_PRIMITIVES_EMITTED)
          accumultate_primitives_generated(aq, cs, aq->base.index);
    }
 }
@@ -729,6 +849,31 @@ primitives_emitted_result_resource(struct fd_acc_query *aq,
 {
    copy_result(ring, result_type, dst, offset, fd_resource(aq->prsc),
                offsetof(struct fd6_primitives_sample, result.emitted));
+}
+
+static void
+so_statistics_result(struct fd_acc_query *aq,
+                     struct fd_acc_query_sample *s,
+                     union pipe_query_result *result)
+{
+   struct fd6_primitives_sample *ps = fd6_primitives_sample(s);
+
+   log_primitives_sample(ps);
+
+   result->so_statistics.num_primitives_written = ps->result.emitted;
+   result->so_statistics.primitives_storage_needed = ps->result.generated;
+}
+
+static void
+so_statistics_result_resource(struct fd_acc_query *aq,
+                              struct fd_ringbuffer *ring,
+                              enum pipe_query_value_type result_type,
+                              int index, struct fd_resource *dst,
+                              unsigned offset)
+{
+   copy_result(ring, result_type, dst, offset, fd_resource(aq->prsc),
+               index ? offsetof(struct fd6_primitives_sample, result.generated)
+                     : offsetof(struct fd6_primitives_sample, result.emitted));
 }
 
 static void
@@ -790,6 +935,16 @@ static const struct fd_acc_sample_provider primitives_emitted = {
    .pause = primitives_emitted_pause<CHIP>,
    .result = primitives_emitted_result,
    .result_resource = primitives_emitted_result_resource,
+};
+
+template <chip CHIP>
+static const struct fd_acc_sample_provider so_statistics = {
+   .query_type = PIPE_QUERY_SO_STATISTICS,
+   .size = sizeof(struct fd6_primitives_sample),
+   .resume = primitives_emitted_resume<CHIP>,
+   .pause = primitives_emitted_pause<CHIP>,
+   .result = so_statistics_result,
+   .result_resource = so_statistics_result_resource,
 };
 
 template <chip CHIP>
@@ -1034,8 +1189,10 @@ fd6_query_context_init(struct pipe_context *pctx) disable_thread_safety_analysis
 
    fd_acc_query_register_provider(pctx, &primitives_generated<CHIP>);
    fd_acc_query_register_provider(pctx, &pipeline_statistics_single<CHIP>);
+   fd_acc_query_register_provider(pctx, &pipeline_statistics<CHIP>);
 
    fd_acc_query_register_provider(pctx, &primitives_emitted<CHIP>);
+   fd_acc_query_register_provider(pctx, &so_statistics<CHIP>);
    fd_acc_query_register_provider(pctx, &so_overflow_any_predicate<CHIP>);
    fd_acc_query_register_provider(pctx, &so_overflow_predicate<CHIP>);
 }

@@ -13,6 +13,7 @@
 #include "util/u_string.h"
 
 #include "freedreno_context.h"
+#include "freedreno_fence.h"
 #include "freedreno_query_sw.h"
 #include "freedreno_util.h"
 
@@ -149,13 +150,89 @@ static const struct fd_query_funcs sw_query_funcs = {
    .get_query_result = fd_sw_get_query_result,
 };
 
+static void
+fd_finished_destroy_query(struct fd_context *ctx, struct fd_query *q)
+{
+   struct fd_sw_query *sq = fd_sw_query(q);
+
+   fd_pipe_fence_ref(&sq->fence, NULL);
+   free(sq);
+}
+
+static void
+fd_finished_begin_query(struct fd_context *ctx, struct fd_query *q)
+{
+}
+
+static void
+fd_finished_end_query(struct fd_context *ctx, struct fd_query *q) assert_dt
+{
+   struct fd_sw_query *sq = fd_sw_query(q);
+
+   /* The batch can't stay open: get_query_result() may be called from another
+    * thread, which must not flush it.
+    */
+   ctx->base.flush(&ctx->base, &sq->fence, 0);
+}
+
+static bool
+fd_finished_get_query_result(struct fd_context *ctx, struct fd_query *q,
+                             bool wait, union pipe_query_result *result)
+{
+   struct pipe_screen *pscreen = &ctx->screen->base;
+   struct fd_sw_query *sq = fd_sw_query(q);
+
+   result->b = !sq->fence ||
+               pscreen->fence_finish(pscreen, NULL, sq->fence,
+                                     wait ? OS_TIMEOUT_INFINITE : 0);
+
+   return result->b;
+}
+
+static const struct fd_query_funcs finished_query_funcs = {
+   .destroy_query = fd_finished_destroy_query,
+   .begin_query = fd_finished_begin_query,
+   .end_query = fd_finished_end_query,
+   .get_query_result = fd_finished_get_query_result,
+};
+
+static void
+fd_disjoint_begin_end_query(struct fd_context *ctx, struct fd_query *q)
+{
+}
+
+static bool
+fd_disjoint_get_query_result(struct fd_context *ctx, struct fd_query *q,
+                             bool wait, union pipe_query_result *result)
+{
+   /* Timestamps are in ns, and from a counter that keeps its pace: */
+   result->timestamp_disjoint.frequency = 1000000000;
+   result->timestamp_disjoint.disjoint = false;
+
+   return true;
+}
+
+static const struct fd_query_funcs disjoint_query_funcs = {
+   .destroy_query = fd_sw_destroy_query,
+   .begin_query = fd_disjoint_begin_end_query,
+   .end_query = fd_disjoint_begin_end_query,
+   .get_query_result = fd_disjoint_get_query_result,
+};
+
 struct fd_query *
 fd_sw_create_query(struct fd_context *ctx, unsigned query_type, unsigned index)
 {
+   const struct fd_query_funcs *funcs = &sw_query_funcs;
    struct fd_sw_query *sq;
    struct fd_query *q;
 
    switch (query_type) {
+   case PIPE_QUERY_GPU_FINISHED:
+      funcs = &finished_query_funcs;
+      break;
+   case PIPE_QUERY_TIMESTAMP_DISJOINT:
+      funcs = &disjoint_query_funcs;
+      break;
    case PIPE_QUERY_PRIMITIVES_GENERATED:
    case PIPE_QUERY_PRIMITIVES_EMITTED:
    case FD_QUERY_DRAW_CALLS:
@@ -178,7 +255,7 @@ fd_sw_create_query(struct fd_context *ctx, unsigned query_type, unsigned index)
       return NULL;
 
    q = &sq->base;
-   q->funcs = &sw_query_funcs;
+   q->funcs = funcs;
    q->type = query_type;
 
    return q;

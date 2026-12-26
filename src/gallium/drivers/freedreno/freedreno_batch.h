@@ -114,6 +114,7 @@ struct fd_batch {
    bool needs_flush : 1;
    bool flushed : 1;
    bool tessellation : 1; /* tessellation used in batch */
+   bool single_pass : 1; /* geometry with side effects that tiles would repeat */
 
    /* Keep track if WAIT_FOR_IDLE is needed for registers we need
     * to update via RMW:

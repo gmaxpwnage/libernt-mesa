@@ -665,6 +665,7 @@ fd_init_screen_caps(struct fd_screen *screen)
    caps->timer_resolution = ticks_to_ns(1);
    caps->query_buffer_object =
    caps->query_so_overflow =
+   caps->query_pipeline_statistics =
    caps->query_pipeline_statistics_single = is_a6xx(screen);
 
    caps->vendor_id = 0x5143;

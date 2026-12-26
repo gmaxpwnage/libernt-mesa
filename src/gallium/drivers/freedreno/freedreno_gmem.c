@@ -751,6 +751,9 @@ fd_gmem_render_tiles(struct fd_batch *batch)
       sysmem = true;
    }
 
+   if (batch->single_pass)
+      sysmem = true;
+
    fd_reset_wfi(batch);
 
    ctx->stats.batch_total++;

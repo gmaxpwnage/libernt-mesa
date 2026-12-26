@@ -122,6 +122,10 @@ pidx(unsigned query_type)
       return 9;
    case PIPE_QUERY_PIPELINE_STATISTICS_SINGLE:
       return 10;
+   case PIPE_QUERY_PIPELINE_STATISTICS:
+      return 11;
+   case PIPE_QUERY_SO_STATISTICS:
+      return 12;
 
    default:
       return -1;

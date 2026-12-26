@@ -21,6 +21,7 @@ struct fd_sw_query {
    struct fd_query base;
    uint64_t begin_value, end_value;
    uint64_t begin_time, end_time;
+   struct pipe_fence_handle *fence;
 };
 
 static inline struct fd_sw_query *
