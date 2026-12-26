@@ -29,6 +29,8 @@
 #define IR3_REG_ABS    IR3_REG_FABS
 #define IR3_REG_NEGATE IR3_REG_FNEG
 
+#include <pthread.h>
+
 static pthread_mutex_t ir3_parse_mtx = PTHREAD_MUTEX_INITIALIZER;
 
 static struct ir3_kernel_info *info;

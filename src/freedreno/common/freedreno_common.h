@@ -12,6 +12,7 @@
 #ifdef __cplusplus
 
 #include <tuple>
+#include <type_traits>
 
 #define __FD_GPU_GENS A6XX, A7XX, A8XX
 
@@ -158,8 +159,8 @@ struct BitmaskEnum {
 
 #define BIT(bit) BITFIELD64_BIT(bit)
 
-#define U642VOID(x) ((void *)(unsigned long)(x))
-#define VOID2U64(x) ((uint64_t)(unsigned long)(x))
+#define U642VOID(x) ((void *)(uintptr_t)(x))
+#define VOID2U64(x) ((uint64_t)(uintptr_t)(x))
 
 /**
  * Helper for allocating sequence #s where zero is a non-valid seqno

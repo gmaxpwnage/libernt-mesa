@@ -756,6 +756,16 @@ fd_get_disk_shader_cache(struct pipe_screen *pscreen)
    return NULL;
 }
 
+static void
+set_handle(struct winsys_handle *whandle, uint32_t handle)
+{
+#ifdef _WIN32
+   whandle->handle = (HANDLE)(uintptr_t)handle;
+#else
+   whandle->handle = handle;
+#endif
+}
+
 bool
 fd_screen_bo_get_handle(struct pipe_screen *pscreen, struct fd_bo *bo,
                         struct renderonly_scanout *scanout, unsigned stride,
@@ -766,7 +776,11 @@ fd_screen_bo_get_handle(struct pipe_screen *pscreen, struct fd_bo *bo,
    whandle->stride = stride;
 
    if (whandle->type == WINSYS_HANDLE_TYPE_SHARED) {
-      return fd_bo_get_name(bo, &whandle->handle) == 0;
+      uint32_t name;
+      if (fd_bo_get_name(bo, &name))
+         return false;
+      set_handle(whandle, name);
+      return true;
    } else if (whandle->type == WINSYS_HANDLE_TYPE_KMS) {
       if (screen->ro) {
          return renderonly_get_handle(scanout, whandle);
@@ -774,14 +788,14 @@ fd_screen_bo_get_handle(struct pipe_screen *pscreen, struct fd_bo *bo,
          uint32_t handle = fd_bo_handle(bo);
          if (!handle)
             return false;
-         whandle->handle = handle;
+         set_handle(whandle, handle);
          return true;
       }
    } else if (whandle->type == WINSYS_HANDLE_TYPE_FD) {
       int fd = fd_bo_dmabuf(bo);
       if (fd < 0)
          return false;
-      whandle->handle = fd;
+      set_handle(whandle, fd);
       return true;
    } else {
       return false;
@@ -851,21 +865,22 @@ fd_screen_bo_from_handle(struct pipe_screen *pscreen,
                          struct winsys_handle *whandle)
 {
    struct fd_screen *screen = fd_screen(pscreen);
+   uint32_t handle = (uintptr_t)whandle->handle;
    struct fd_bo *bo;
 
    if (whandle->type == WINSYS_HANDLE_TYPE_SHARED) {
-      bo = fd_bo_from_name(screen->dev, whandle->handle);
+      bo = fd_bo_from_name(screen->dev, handle);
    } else if (whandle->type == WINSYS_HANDLE_TYPE_KMS) {
-      bo = fd_bo_from_handle(screen->dev, whandle->handle, 0);
+      bo = fd_bo_from_handle(screen->dev, handle, 0);
    } else if (whandle->type == WINSYS_HANDLE_TYPE_FD) {
-      bo = fd_bo_from_dmabuf(screen->dev, whandle->handle);
+      bo = fd_bo_from_dmabuf(screen->dev, handle);
    } else {
       DBG("Attempt to import unsupported handle type %d", whandle->type);
       return NULL;
    }
 
    if (!bo) {
-      DBG("ref name 0x%08x failed", whandle->handle);
+      DBG("ref name 0x%08x failed", handle);
       return NULL;
    }
 

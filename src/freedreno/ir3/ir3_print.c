@@ -12,7 +12,7 @@
 #include "util/log.h"
 #include "ir3.h"
 
-#define PTRID(x) ((unsigned long)(x))
+#define PTRID(x) ((unsigned long)(uintptr_t)(x))
 
 /* ansi escape sequences: */
 #define RESET   "\x1b[0m"

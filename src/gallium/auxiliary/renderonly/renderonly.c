@@ -146,7 +146,7 @@ renderonly_create_gpu_import_for_resource(struct pipe_resource *rsc,
    if (!status)
       return NULL;
 
-   fd = handle.handle;
+   fd = (uintptr_t)handle.handle;
 
    simple_mtx_lock(&ro->bo_map_lock);
    err = drmPrimeFDToHandle(ro->kms_fd, fd, &scanout_handle);

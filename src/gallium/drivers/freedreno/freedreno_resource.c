@@ -1466,7 +1466,7 @@ fd_resource_create_with_modifiers(struct pipe_screen *pscreen,
       assert(handle.type == WINSYS_HANDLE_TYPE_FD);
       rsc = fd_resource(pscreen->resource_from_handle(
          pscreen, tmpl, &handle, PIPE_HANDLE_USAGE_FRAMEBUFFER_WRITE));
-      close(handle.handle);
+      close((uintptr_t)handle.handle);
       if (!rsc)
          return NULL;
 
