@@ -73,6 +73,9 @@ struct fd_vertex_stateobj {
    struct pipe_vertex_element pipe[PIPE_MAX_ATTRIBS];
    unsigned strides[PIPE_MAX_ATTRIBS];
    unsigned num_elements;
+
+   /* The state of the vertex buffers depends on the elements. */
+   bool has_far_elements;
 };
 
 struct fd_stream_output_target {
@@ -123,6 +126,7 @@ struct fd_streamout_stateobj {
 struct fd_vertex_state {
    struct fd_vertex_stateobj *vtx;
    struct fd_vertexbuf_stateobj vertexbuf;
+   bool has_far_elements;
 };
 
 /* global 3d pipeline dirty state: */

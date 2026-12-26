@@ -66,6 +66,26 @@ fd6_context_destroy(struct pipe_context *pctx) in_dt
    free(fd6_ctx);
 }
 
+static unsigned
+far_element_slot(struct fd6_vertex_stateobj *state, uint32_t near_slots,
+                 const struct pipe_vertex_element *elem)
+{
+   const uint32_t offset = elem->src_offset & ~FD6_MAX_ELEMENT_OFFSET;
+
+   u_foreach_bit (i, state->far_slots) {
+      if (state->far_buffers[i].vertex_buffer_index == elem->vertex_buffer_index &&
+          state->far_buffers[i].offset == offset)
+         return i;
+   }
+
+   /* There are as many slots as elements. */
+   const unsigned slot = ffs(~(near_slots | state->far_slots)) - 1;
+   state->far_slots |= BIT(slot);
+   state->far_buffers[slot].vertex_buffer_index = elem->vertex_buffer_index;
+   state->far_buffers[slot].offset = offset;
+   return slot;
+}
+
 static void *
 fd6_vertex_state_create(struct pipe_context *pctx, unsigned num_elements,
                         const struct pipe_vertex_element *elements)
@@ -75,6 +95,20 @@ fd6_vertex_state_create(struct pipe_context *pctx, unsigned num_elements,
    struct fd6_vertex_stateobj *state = CALLOC_STRUCT(fd6_vertex_stateobj);
    memcpy(state->base.pipe, elements, sizeof(*elements) * num_elements);
    state->base.num_elements = num_elements;
+
+   uint32_t near_slots = 0;
+   uint8_t slots[PIPE_MAX_ATTRIBS];
+
+   for (unsigned i = 0; i < num_elements; i++) {
+      slots[i] = elements[i].vertex_buffer_index;
+      if (elements[i].src_offset <= FD6_MAX_ELEMENT_OFFSET)
+         near_slots |= BIT(slots[i]);
+   }
+   for (unsigned i = 0; i < num_elements; i++) {
+      if (elements[i].src_offset > FD6_MAX_ELEMENT_OFFSET)
+         slots[i] = far_element_slot(state, near_slots, &elements[i]);
+   }
+   state->base.has_far_elements = state->far_slots != 0;
 
    fd_crb crb(ctx->pipe, num_elements * 3);
 
@@ -86,8 +120,8 @@ fd6_vertex_state_create(struct pipe_context *pctx, unsigned num_elements,
       assert(fmt != FMT6_NONE);
 
       crb.add(A6XX_VFD_FETCH_INSTR_INSTR(i,
-               .idx = elem->vertex_buffer_index,
-               .offset = elem->src_offset,
+               .idx = slots[i],
+               .offset = elem->src_offset & FD6_MAX_ELEMENT_OFFSET,
                .instanced = elem->instance_divisor,
                .format = fmt,
                .swap = fd6_vertex_swap(pfmt),
@@ -100,7 +134,7 @@ fd6_vertex_state_create(struct pipe_context *pctx, unsigned num_elements,
    for (int32_t i = 0; i < num_elements; i++) {
       const struct pipe_vertex_element *elem = &elements[i];
 
-      crb.add(A6XX_VFD_VERTEX_BUFFER_STRIDE(elem->vertex_buffer_index, elem->src_stride));
+      crb.add(A6XX_VFD_VERTEX_BUFFER_STRIDE(slots[i], elem->src_stride));
    }
 
    state->stateobj = crb;

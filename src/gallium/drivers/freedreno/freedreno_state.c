@@ -604,8 +604,13 @@ static void
 fd_vertex_state_bind(struct pipe_context *pctx, void *hwcso) in_dt
 {
    struct fd_context *ctx = fd_context(pctx);
-   ctx->vtx.vtx = hwcso;
+   struct fd_vertex_stateobj *so = hwcso;
+   const bool has_far_elements = so && so->has_far_elements;
+   ctx->vtx.vtx = so;
    fd_context_dirty(ctx, FD_DIRTY_VTXSTATE);
+   if (ctx->vtx.has_far_elements || has_far_elements)
+      fd_context_dirty(ctx, FD_DIRTY_VTXBUF);
+   ctx->vtx.has_far_elements = has_far_elements;
 }
 
 static struct pipe_stream_output_target *

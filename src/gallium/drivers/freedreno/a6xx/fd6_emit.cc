@@ -61,19 +61,27 @@ build_vbo_state(struct fd6_emit *emit) assert_dt
 {
    const struct fd_vertex_state *vtx = &emit->ctx->vtx;
 
-   const unsigned cnt = vtx->vertexbuf.count;
+   const struct fd6_vertex_stateobj *state = fd6_vertex_stateobj(vtx->vtx);
+   const uint32_t far_slots = state ? state->far_slots : 0;
+   const unsigned cnt = MAX2(vtx->vertexbuf.count, util_last_bit(far_slots));
 
    fd_crb crb(emit->ctx->batch->submit, 3 * cnt);
 
    for (int32_t j = 0; j < cnt; j++) {
+      const bool is_far = far_slots & BIT(j);
+      const unsigned index =
+         is_far ? state->far_buffers[j].vertex_buffer_index : j;
+      const uint32_t far_offset = is_far ? state->far_buffers[j].offset : 0;
 
-      const struct pipe_vertex_buffer *vb = &vtx->vertexbuf.vb[j];
-      struct fd_resource *rsc = fd_resource(vb->buffer.resource);
-      if (rsc == NULL) {
+      const struct pipe_vertex_buffer *vb = &vtx->vertexbuf.vb[index];
+      struct fd_resource *rsc = index < vtx->vertexbuf.count ?
+                                fd_resource(vb->buffer.resource) : NULL;
+      if (rsc == NULL || (is_far && (uint64_t)vb->buffer_offset + far_offset >=
+                                       vb->buffer.resource->width0)) {
          crb.add(A6XX_VFD_VERTEX_BUFFER_BASE(j));
          crb.add(A6XX_VFD_VERTEX_BUFFER_SIZE(j));
       } else {
-         uint32_t off = vb->buffer_offset;
+         uint32_t off = vb->buffer_offset + far_offset;
          uint32_t size = vb->buffer.resource->width0 - off;
 
          crb.add(A6XX_VFD_VERTEX_BUFFER_BASE(j, .bo = rsc->bo, .bo_offset = off));

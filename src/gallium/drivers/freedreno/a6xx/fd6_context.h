@@ -166,9 +166,20 @@ struct fd6_control {
 #define control_ptr(fd6_ctx, member)                                           \
    (fd6_ctx)->control_mem, offsetof(struct fd6_control, member)
 
+/* The hardware has 12 bits for the offset of an element in a vertex. Elements
+ * further away fetch from a slot of their own, which points into the buffer.
+ */
+#define FD6_MAX_ELEMENT_OFFSET 0xfff
+
 struct fd6_vertex_stateobj {
    struct fd_vertex_stateobj base;
    struct fd_ringbuffer *stateobj;
+
+   uint32_t far_slots;
+   struct {
+      uint8_t vertex_buffer_index;
+      uint32_t offset;
+   } far_buffers[PIPE_MAX_ATTRIBS];
 };
 
 static inline struct fd6_vertex_stateobj *
