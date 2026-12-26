@@ -37,7 +37,8 @@ nir_io_add_intrinsic_xfb_info(nir_shader *nir)
             continue;
 
          nir_io_semantics sem = nir_intrinsic_io_semantics(intr);
-         unsigned writemask = nir_intrinsic_write_mask(intr) << nir_intrinsic_component(intr);
+         unsigned component = nir_intrinsic_component(intr);
+         unsigned writemask = nir_intrinsic_write_mask(intr) << component;
 
          nir_io_xfb xfb;
          memset(&xfb, 0, sizeof(xfb));
@@ -45,7 +46,14 @@ nir_io_add_intrinsic_xfb_info(nir_shader *nir)
          for (unsigned i = 0; i < nir->xfb_info->output_count; i++) {
             nir_xfb_output_info *out = &nir->xfb_info->outputs[i];
             if (out->location == sem.location) {
-               unsigned xfb_mask = writemask & out->component_mask;
+               unsigned stream = nir->xfb_info->buffer_to_stream[out->buffer];
+               unsigned xfb_mask = 0;
+
+               /* GS streams can share a location. */
+               u_foreach_bit(c, writemask & out->component_mask) {
+                  if (((sem.gs_streams >> ((c - component) * 2)) & 0x3) == stream)
+                     xfb_mask |= BITFIELD_BIT(c);
+               }
 
                /*fprintf(stdout, "output%u: buffer=%u, offset=%u, location=%u, "
                            "component_offset=%u, component_mask=0x%x, xfb_mask=0x%x, slots=%u\n",
