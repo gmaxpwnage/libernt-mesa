@@ -338,7 +338,7 @@ add_gpus([
         GPUId(619),
     ], A6xxGPUInfo(
         CHIP.A6XX,
-        [a6xx_base, a6xx_gen1, GPUProps(blit_wfi_quirk = True)],
+        [a6xx_base, a6xx_gen1, GPUProps(blit_wfi_quirk = True, line_width_max = 127.5)],
         num_ccu = 1,
         tile_align_w = 32,
         tile_align_h = 32,

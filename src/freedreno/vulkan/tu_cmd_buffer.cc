@@ -8482,7 +8482,8 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
 
       uint32_t primitive_cntl_0 =
          PC_CNTL(CHIP, .primitive_restart = primitive_restart,
-                 .provoking_vtx_last = provoking_vtx_last)
+                 .provoking_vtx_last = provoking_vtx_last,
+                 .d3d_vertex_ordering = !provoking_vtx_last)
             .value;
       tu_cs_emit_regs(cs, PC_CNTL(CHIP, .dword = primitive_cntl_0));
       if (CHIP >= A7XX) {
@@ -8502,7 +8503,6 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
       tu_set_render_mode<CHIP>(cs, { .shader_uses_rt = true });
    }
 
-   /* Early exit if there is nothing to emit, saves CPU cycles */
    uint32_t dirty = cmd->state.dirty;
    if (!dynamic_draw_state_dirty && !(dirty & ~TU_CMD_DIRTY_COMPUTE_DESC_SETS))
       return VK_SUCCESS;
@@ -8511,16 +8511,26 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
    if ((dirty & TU_CMD_DIRTY_TESS_PARAMS) ||
        BITSET_TEST(cmd->vk.dynamic_graphics_state.dirty,
                    MESA_VK_DYNAMIC_TS_DOMAIN_ORIGIN) ||
+       BITSET_TEST(cmd->vk.dynamic_graphics_state.dirty,
+                   MESA_VK_DYNAMIC_RS_PROVOKING_VERTEX) ||
        (dirty & TU_CMD_DIRTY_DRAW_STATE)) {
       bool tess_upper_left_domain_origin =
          (VkTessellationDomainOrigin)cmd->vk.dynamic_graphics_state.ts.domain_origin ==
          VK_TESSELLATION_DOMAIN_ORIGIN_UPPER_LEFT;
+      bool d3d_vertex_ordering =
+         cmd->vk.dynamic_graphics_state.rs.provoking_vertex !=
+         VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT;
+      /* D3D_VERTEX_ORDERING swaps the two directions. */
       tu_cs_emit_regs(cs, PC_DS_PARAM(CHIP,
             .spacing = tess_params->spacing,
-            .output = tess_upper_left_domain_origin ?
+            .output = tess_upper_left_domain_origin != d3d_vertex_ordering ?
                tess_params->output_upper_left :
                tess_params->output_lower_left));
    }
+
+   /* Early exit if there is nothing to emit, saves CPU cycles */
+   if (!dynamic_draw_state_dirty && !(dirty & ~TU_CMD_DIRTY_COMPUTE_DESC_SETS))
+      return VK_SUCCESS;
 
    if (((cmd->state.dirty & (TU_CMD_DIRTY_TES | TU_CMD_DIRTY_TCS)) ||
         BITSET_TEST(cmd->vk.dynamic_graphics_state.dirty,

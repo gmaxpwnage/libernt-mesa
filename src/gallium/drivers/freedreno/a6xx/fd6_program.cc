@@ -1371,7 +1371,8 @@ setup_stateobj(fd_cs &cs, const struct program_builder *b)
          output = TESS_POINTS;
       else if (b->ds->tess.primitive_mode == TESS_PRIMITIVE_ISOLINES)
          output = TESS_LINES;
-      else if (b->ds->tess.ccw)
+      /* D3D_VERTEX_ORDERING swaps the two directions. */
+      else if (b->ds->tess.ccw != b->key->flatshade_first)
          output = TESS_CCW_TRIS;
       else
          output = TESS_CW_TRIS;

@@ -30,6 +30,7 @@ struct ir3_cache_key {
     * not the compiled shader:
     */
    unsigned clip_plane_enable : PIPE_MAX_CLIP_PLANES;
+   unsigned flatshade_first : 1;
    unsigned patch_vertices;
 };
 

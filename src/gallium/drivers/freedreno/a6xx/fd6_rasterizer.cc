@@ -53,7 +53,7 @@ __fd6_setup_rasterizer_stateobj(struct fd_context *ctx,
                  .cull_front = cso->cull_face & PIPE_FACE_FRONT,
                  .cull_back = cso->cull_face & PIPE_FACE_BACK,
                  .front_cw = !cso->front_ccw,
-                 .linehalfwidth = cso->line_width / 2.0f,
+                 .linehalfwidth = roundf(cso->line_width * 2.0f) / 4.0f,
                  .poly_offset = cso->offset_tri,
                  .line_mode = cso->line_rectangular ? RECTANGULAR : BRESENHAM,
            )
@@ -68,6 +68,7 @@ __fd6_setup_rasterizer_stateobj(struct fd_context *ctx,
    crb.add(PC_CNTL(CHIP,
                  .primitive_restart = primitive_restart,
                  .provoking_vtx_last = !cso->flatshade_first,
+                 .d3d_vertex_ordering = cso->flatshade_first,
            )
    );
 
@@ -75,6 +76,7 @@ __fd6_setup_rasterizer_stateobj(struct fd_context *ctx,
       crb.add(VPC_PC_CNTL(CHIP,
                     .primitive_restart = primitive_restart,
                     .provoking_vtx_last = !cso->flatshade_first,
+                    .d3d_vertex_ordering = cso->flatshade_first,
               )
       );
    }

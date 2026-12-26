@@ -268,6 +268,7 @@ get_program_state(struct fd_context *ctx, const struct pipe_draw_info *info)
 
          key.hs = (struct ir3_shader_state *)ctx->prog.hs;
          key.ds = (struct ir3_shader_state *)ctx->prog.ds;
+         key.flatshade_first = ctx->rasterizer->flatshade_first;
 
          struct shader_info *ds_info = ir3_get_shader_info(key.ds);
          key.key.tessellation = ir3_tess_mode(ds_info->tess._primitive_mode);
