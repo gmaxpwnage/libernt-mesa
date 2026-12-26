@@ -38,24 +38,20 @@ ir3_nir_lower_load_barycentric_at_offset_instr(nir_builder *b, nir_instr *instr,
 
       return new_ij;
    } else {
-      nir_def *center_w = nir_frcp(b, nir_load_persp_center_rhw_ir3(b, 32));
+      nir_def *rhw = nir_load_persp_center_rhw_ir3(b, 32);
 
-      /* scaled ij -- ij comes in multiplied by by 1/center_w so multiply that
-       * back out, plus add center_w as the 3rd component for taking the
-       * derivatives.
-       *
-       * We actually suspect that we should be using rhw here instead of center_w,
-       * but no tests seem to distinguish between the two.
+      /* scaled ij -- ij and w aren't linear in screen space, but ij/w and 1/w
+       * are.  Add 1/w as the 3rd component for taking the derivatives.
        */
       nir_def *sij =
-         nir_vec3(b, nir_fmul(b, chan(ij, 0), center_w), nir_fmul(b, chan(ij, 1), center_w), center_w);
+         nir_vec3(b, nir_fmul(b, chan(ij, 0), rhw), nir_fmul(b, chan(ij, 1), rhw), rhw);
 
-      /* Get the offset value from pixel center for ij, and also for w. */
+      /* Get the offset value from pixel center for ij, and also for 1/w. */
       nir_def *pos = sij;
       pos = nir_fmad(b, chan(off, 0), nir_ddx(b, sij), pos);
       pos = nir_fmad(b, chan(off, 1), nir_ddy(b, sij), pos);
 
-      /* convert back into screen space, dividing by the offset 1/w */
+      /* undo the perspective, dividing by the offset 1/w */
       return nir_fmul(b, nir_trim_vector(b, pos, 2),
                       nir_frcp(b, chan(pos, 2)));
    }
