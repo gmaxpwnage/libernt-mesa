@@ -10,7 +10,8 @@
  * executes on the CPU, so nothing there holds its work back. After each flush the next call queues
  * a signal of "admit" on a context that carries nothing else: until it is reached, calls are kept
  * in a batch that a worker thread runs once the wait in front of it is over. A flush kept that way
- * makes the present context wait for "done", so a signal queued after it follows the batch.
+ * makes the present context wait for "done", so a signal queued after it follows the batch. So does
+ * a flush of a renderer that goes on with its work afterwards.
  */
 
 #include "Order.h"
@@ -25,6 +26,7 @@
 #include "util/os_time.h"
 #include "util/u_atomic.h"
 #include "util/u_inlines.h"
+#include "util/u_queue.h"
 
 struct Command
 {
@@ -61,8 +63,14 @@ struct Order
    UINT64 admit_sequence;
    UINT64 done_sequence;
 
-   /* Only the calling thread uses this: a flush happened since the last admission. */
+   /* Only the calling thread uses these: a flush happened since the last admission, and a call was
+    * made since that flush. */
    bool armed;
+   bool called;
+
+   /* The renderer has a processor of its own, and these jobs signal "done" when it gets there. */
+   bool asynchronous;
+   struct util_queue completions;
 
    SRWLOCK lock;
    CONDITION_VARIABLE wake;
@@ -109,13 +117,33 @@ DestroyFence(Device *pDevice, D3DKMT_HANDLE fence)
    }
 }
 
-static void
-FinishPipe(Device *pDevice)
+/* A context takes a limited number of operations, and the kernel refuses more after a short wait. */
+template<class Function>
+static HRESULT
+QueueOperation(const Function &function)
 {
-   struct pipe_screen *screen = pDevice->screen;
+   HRESULT hr;
+
+   do {
+      hr = function();
+   } while (hr == DXGI_DDI_ERR_WASSTILLDRAWING);
+   return hr;
+}
+
+static struct pipe_fence_handle *
+FlushPipe(Device *pDevice)
+{
    struct pipe_fence_handle *fence = NULL;
 
    pDevice->pipe->flush(pDevice->pipe, &fence, 0);
+   return fence;
+}
+
+static void
+FinishFence(Device *pDevice, struct pipe_fence_handle *fence)
+{
+   struct pipe_screen *screen = pDevice->screen;
+
    if (fence) {
       screen->fence_finish(screen, NULL, fence, OS_TIMEOUT_INFINITE);
       screen->fence_reference(screen, &fence, NULL);
@@ -123,14 +151,48 @@ FinishPipe(Device *pDevice)
 }
 
 static void
-SignalDone(Device *pDevice, UINT64 sequence)
+SignalDone(Order *order, UINT64 sequence)
 {
+   Device *pDevice = order->device;
    D3DDDICB_SIGNALSYNCHRONIZATIONOBJECTFROMCPU args = {};
 
    args.ObjectCount = 1;
-   args.ObjectHandleArray = &pDevice->order->done;
+   args.ObjectHandleArray = &order->done;
    args.FenceValueArray = &sequence;
    pDevice->KTCallbacks.pfnSignalSynchronizationObjectFromCpuCb(pDevice->hDevice, &args);
+}
+
+struct Completion
+{
+   Order *order;
+   struct pipe_fence_handle *fence;
+   UINT64 sequence;
+};
+
+static void
+RunCompletion(void *data, void *, int)
+{
+   Completion *completion = static_cast<Completion *>(data);
+
+   FinishFence(completion->order->device, completion->fence);
+   SignalDone(completion->order, completion->sequence);
+   delete completion;
+}
+
+/* Signals "done" behind the work of a flush, which returned this fence. */
+static void
+SignalFinished(Order *order, struct pipe_fence_handle *fence, UINT64 sequence)
+{
+   Completion *completion = order->asynchronous ? new (std::nothrow) Completion{ order, fence, sequence } : NULL;
+
+   if (completion) {
+      util_queue_add_job(&order->completions, completion, NULL, RunCompletion, NULL, 0);
+      return;
+   }
+   FinishFence(order->device, fence);
+   if (order->asynchronous)
+      util_queue_finish(&order->completions);
+   SignalDone(order, sequence);
 }
 
 /* Fails once the device is gone, when nothing is left to keep in order. */
@@ -228,7 +290,9 @@ Pending(Order *order)
       args.BroadcastContextCount = 1;
       args.BroadcastContextArray = &order->context;
       args.MonitoredFenceValueArray = &sequence;
-      HRESULT hr = pDevice->KTCallbacks.pfnSignalSynchronizationObjectFromGpu2Cb(pDevice->hDevice, &args);
+      HRESULT hr = QueueOperation([&] {
+         return pDevice->KTCallbacks.pfnSignalSynchronizationObjectFromGpu2Cb(pDevice->hDevice, &args);
+      });
       if (FAILED(hr)) {
          SetError({ pDevice }, hr);
       } else if (p_atomic_read(order->admit_value) < sequence) {
@@ -766,40 +830,73 @@ struct Hook<Slot, Policy, Result (APIENTRY *)(D3D10DDI_HDEVICE, Args...)>
 
       if (likely(!order || (!Busy(order) && !Policy::Forced(args...))))
          return real(hDevice, args...);
+      order->called = true;
       return Policy::Slow(order, real, hDevice, args...);
    }
 };
 
-/* The work in front of a flush is finished here, so whatever the runtime queues next follows it. */
+/* Makes the present context wait for the next value of "done". */
+static bool
+HoldContext(Device *pDevice)
+{
+   Order *order = pDevice->order;
+   const UINT64 sequence = order->done_sequence + 1;
+   D3DDDICB_WAITFORSYNCHRONIZATIONOBJECTFROMGPU args = {};
+
+   args.hContext = pDevice->hContext;
+   args.ObjectCount = 1;
+   args.ObjectHandleArray = &order->done;
+   args.MonitoredFenceValueArray = &sequence;
+   if (FAILED(QueueOperation([&] {
+          return pDevice->KTCallbacks.pfnWaitForSynchronizationObjectFromGpuCb(pDevice->hDevice, &args);
+       })))
+      return false;
+   order->done_sequence = sequence;
+   return true;
+}
+
+/* Whatever the runtime queues next follows the work in front of a flush. */
 static BOOL APIENTRY
 OrderFlush(D3D10DDI_HDEVICE hDevice, UINT)
 {
    Device *pDevice = CastDevice(hDevice);
    Order *order = pDevice->order;
 
-   if (!order || !Pending(order)) {
-      FinishPipe(pDevice);
-   } else {
-      const UINT64 sequence = ++order->done_sequence;
-      D3DDDICB_WAITFORSYNCHRONIZATIONOBJECTFROMGPU args = {};
+   /* A second flush in a row has nothing to add. */
+   if (order && order->armed && !order->called)
+      return TRUE;
 
-      args.hContext = pDevice->hContext;
-      args.ObjectCount = 1;
-      args.ObjectHandleArray = &order->done;
-      args.MonitoredFenceValueArray = &sequence;
-      if (SUCCEEDED(pDevice->KTCallbacks.pfnWaitForSynchronizationObjectFromGpuCb(pDevice->hDevice, &args))) {
-         Defer(order, [=](D3D10DDI_HDEVICE h) {
-            FinishPipe(CastDevice(h));
-            SignalDone(CastDevice(h), sequence);
-         });
-      } else {
-         WaitIdle(order);
-         FinishPipe(pDevice);
-      }
+   if (!order || !Pending(order)) {
+      struct pipe_screen *screen = pDevice->screen;
+      struct pipe_fence_handle *fence = FlushPipe(pDevice);
+
+      if (order && order->asynchronous && fence && !screen->fence_finish(screen, NULL, fence, 0) &&
+          HoldContext(pDevice))
+         SignalFinished(order, fence, order->done_sequence);
+      else
+         FinishFence(pDevice, fence);
+   } else if (HoldContext(pDevice)) {
+      const UINT64 sequence = order->done_sequence;
+
+      Defer(order, [=](D3D10DDI_HDEVICE h) { SignalFinished(order, FlushPipe(CastDevice(h)), sequence); });
+   } else {
+      WaitIdle(order);
+      FinishFence(pDevice, FlushPipe(pDevice));
    }
-   if (order)
+   if (order) {
       order->armed = true;
+      order->called = false;
+   }
    return TRUE;
+}
+
+bool
+OrderPresent(Device *pDevice)
+{
+   if (!pDevice->order || !pDevice->order->asynchronous)
+      return false;
+   OrderFlush(D3D10DDI_HDEVICE{ pDevice }, 0);
+   return true;
 }
 
 void
@@ -956,6 +1053,10 @@ Release(Device *pDevice, Order *order)
    }
    if (order->event)
       CloseHandle(order->event);
+   if (order->asynchronous) {
+      util_queue_finish(&order->completions);
+      util_queue_destroy(&order->completions);
+   }
    assert(!order->first && order->pending == 0);
    DestroyFence(pDevice, order->admit);
    DestroyFence(pDevice, order->done);
@@ -973,7 +1074,7 @@ OrderCreate(Device *pDevice)
    const D3DDDI_DEVICECALLBACKS *callbacks = &pDevice->KTCallbacks;
 
    /* A renderer with its own kernel contexts is ordered by the waits queued there. */
-   if (pDevice->screen->caps.accelerated || !pDevice->hContext)
+   if ((pDevice->screen->caps.accelerated && !pDevice->screen->caps.unordered_submission) || !pDevice->hContext)
       return false;
    if (!callbacks->pfnCreateContextCb || !callbacks->pfnDestroyContextCb ||
        !callbacks->pfnCreateSynchronizationObject2Cb || !callbacks->pfnDestroySynchronizationObjectCb ||
@@ -999,6 +1100,8 @@ OrderCreate(Device *pDevice)
       Release(pDevice, order);
       return false;
    }
+   order->asynchronous = pDevice->screen->caps.accelerated &&
+      util_queue_init(&order->completions, "completions", 8, 1, UTIL_QUEUE_INIT_RESIZE_IF_FULL, NULL);
    pDevice->order = order;
    return true;
 }

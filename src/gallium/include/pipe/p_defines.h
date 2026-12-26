@@ -918,6 +918,7 @@ struct pipe_caps {
    bool conditional_render_inverted;
    bool sampler_view_target;
    bool sampler_view_min_lod;
+   bool unordered_submission;
    bool clip_halfz;
    bool polygon_offset_clamp;
    bool multisample_z_resolve;

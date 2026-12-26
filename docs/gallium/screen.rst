@@ -274,6 +274,8 @@ Capability about the features and limits of the driver/GPU.
 * ``pipe_caps.sampler_view_min_lod``: Whether the driver honors
   pipe_sampler_view::u.tex.min_lod_clamp, including clamps past the last level
   of the view, which then reads as out of bounds.
+* ``pipe_caps.unordered_submission``: Whether the kernel runs the work of a
+  hardware renderer outside the contexts on which it orders waits and signals.
 * ``pipe_caps.clip_halfz``: Whether the driver supports the
   pipe_rasterizer_state::clip_halfz being set to true. This is required
   for enabling :ext:`GL_ARB_clip_control`.

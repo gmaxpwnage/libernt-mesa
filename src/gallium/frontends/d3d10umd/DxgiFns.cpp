@@ -71,8 +71,10 @@ _Present(DXGI_DDI_ARG_PRESENT *pPresentData)
    struct Device *device = CastDevice(pPresentData->hDevice);
    Resource *pSrcResource = CastResource(pPresentData->hSurfaceToPresent);
 
-   OrderFinish(device);
-   d3d10_finish_present(device->pipe);
+   if (!OrderPresent(device)) {
+      OrderFinish(device);
+      d3d10_finish_present(device->pipe);
+   }
 
    if (device->pDXGIBaseCallbacks &&
        device->pDXGIBaseCallbacks->pfnPresentCb &&

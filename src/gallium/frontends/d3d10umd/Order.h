@@ -21,5 +21,9 @@ OrderDestroy(Device *pDevice);
 void
 OrderFinish(Device *pDevice);
 
+/* Lets a present queued on the kernel context follow the work there, if the renderer goes on with it. */
+bool
+OrderPresent(Device *pDevice);
+
 void
 OrderInstall(D3D11_1DDI_DEVICEFUNCS *pDeviceFuncs);
