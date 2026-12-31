@@ -86,6 +86,10 @@
 #include "lp_bld_misc.h"
 #include "lp_bld_debug.h"
 
+#if DETECT_ARCH_ARM64EC
+extern "C" void __chkstk_arm64ec(void);
+#endif
+
 static void lp_run_atexit_for_destructors(void);
 
 namespace {
@@ -385,6 +389,11 @@ lp_build_fill_mattrs(std::vector<std::string> &MAttrs)
       MAttrs.push_back("-vfp2");
    }
 #endif
+#if DETECT_ARCH_ARM && DETECT_OS_WINDOWS
+   /* LLVM detects no Windows ARM32 host features; the ABI requires NEON. */
+   if (util_get_cpu_caps()->has_neon)
+      MAttrs.push_back("+neon");
+#endif
 
 #if DETECT_ARCH_PPC
    MAttrs.push_back(util_get_cpu_caps()->has_altivec ? "+altivec" : "-altivec");
@@ -518,6 +527,8 @@ lp_build_create_jit_compiler_for_module(LLVMExecutionEngineRef *OutJIT,
     LLVMSetTarget(M, "aarch64-pc-win32-elf");
 #  elif defined(__LIBERNT__) && DETECT_ARCH_RISCV64
     LLVMSetTarget(M, "riscv64-pc-win32-elf");
+#  elif defined(__LIBERNT__) && DETECT_ARCH_ARM
+    LLVMSetTarget(M, "thumbv7-pc-win32-elf");
 #  else
 #    error Unsupported architecture for MCJIT on Windows.
 #  endif
@@ -643,6 +654,9 @@ lp_build_create_jit_compiler_for_module(LLVMExecutionEngineRef *OutJIT,
    JIT->RegisterJITEventListener(JEL);
 #endif
    if (JIT) {
+#if DETECT_ARCH_ARM64EC
+      JIT->addGlobalMapping("__chkstk", (uint64_t)(uintptr_t)__chkstk_arm64ec);
+#endif
       *OutJIT = wrap(JIT);
       return 0;
    }
