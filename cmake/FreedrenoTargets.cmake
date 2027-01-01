@@ -291,6 +291,9 @@ if(MESA_LIBERNT_SOURCE_DIR)
         ${_mesa_d3d10umd_sources}
         "${PROJECT_SOURCE_DIR}/src/gallium/frontends/d3d10umd/ShaderNIR.cpp"
         "${PROJECT_SOURCE_DIR}/src/gallium/frontends/d3d10umd/Video.cpp"
+        "${PROJECT_SOURCE_DIR}/src/gallium/frontends/d3d10umd/VideoDecoder.cpp"
+        "${PROJECT_SOURCE_DIR}/src/gallium/frontends/d3d10umd/VideoHeaders.cpp"
+        "${PROJECT_SOURCE_DIR}/src/gallium/targets/d3d10umd/adreno_video.c"
         "${PROJECT_SOURCE_DIR}/src/gallium/targets/d3d10umd/d3d10_adreno.c"
         "${PROJECT_SOURCE_DIR}/src/gallium/targets/d3d10umd/adrenod3d.def")
     mesa_target_defaults(adrenod3d)

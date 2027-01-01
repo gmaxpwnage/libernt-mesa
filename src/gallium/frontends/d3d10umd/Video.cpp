@@ -16,6 +16,7 @@
 #include "Query.h"
 #include "Shader.h"
 #include "State.h"
+#include "VideoDecoder.h"
 
 #include "ShaderNIRCore.h"
 
@@ -197,6 +198,8 @@ VideoFormatSupport(const Device *pDevice, DXGI_FORMAT Format)
        screen->is_format_supported(screen, format.format, PIPE_TEXTURE_2D, 0, 0,
                                    PIPE_BIND_SHADER_IMAGE | PIPE_BIND_RENDER_TARGET))
       support |= D3D11_1DDI_FORMAT_SUPPORT_VIDEO_PROCESSOR_OUTPUT;
+   if (VideoDecoderOutput(Format))
+      support |= D3D11_1DDI_FORMAT_SUPPORT_DECODER_OUTPUT;
    return support;
 }
 
@@ -1263,6 +1266,7 @@ RetrieveSubObject(D3D10DDI_HDEVICE hDevice, UINT SubDeviceID, SIZE_T ParamSize, 
       return E_NOTIMPL;
    if (SubDeviceID == D3D11_1DDI_VIDEO_FUNCTIONS && ParamSize >= sizeof(D3D11_1DDI_VIDEO_INPUT)) {
       FillVideoFunctions(static_cast<D3D11_1DDI_VIDEO_INPUT *>(pParams)->p11VideoDeviceFuncs);
+      FillVideoDecoderFunctions(static_cast<D3D11_1DDI_VIDEO_INPUT *>(pParams)->p11VideoDeviceFuncs);
       return S_OK;
    }
    if (SubDeviceID == D3DWDDM2_0DDI_VIDEO_FUNCTIONS && ParamSize >= sizeof(D3DWDDM2_0DDI_VIDEO_INPUT)) {
@@ -1270,6 +1274,7 @@ RetrieveSubObject(D3D10DDI_HDEVICE hDevice, UINT SubDeviceID, SIZE_T ParamSize, 
          static_cast<D3DWDDM2_0DDI_VIDEO_INPUT *>(pParams)->pWDDM2_0VideoDeviceFuncs;
 
       FillVideoFunctions(functions);
+      FillVideoDecoderFunctions(functions);
       functions->pfnCheckVideoProcessorFormatConversion = CheckVideoProcessorFormatConversion;
       functions->pfnVideoProcessorSetOutputColorSpace1 = SetOutputColorSpace1;
       functions->pfnVideoProcessorSetOutputShaderUsage = SetOutputShaderUsage;
