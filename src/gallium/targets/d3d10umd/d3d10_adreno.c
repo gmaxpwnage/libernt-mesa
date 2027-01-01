@@ -33,7 +33,7 @@ struct adreno_surface
 {
    struct pipe_resource *resource;
    D3DKMT_HANDLE allocation;
-   HANDLE owner;  /* The runtime's resource, NULL if it was opened */
+   HANDLE runtime_resource;
    struct adreno_surface *next;
 };
 
@@ -279,7 +279,7 @@ static struct pipe_resource *
 adreno_import_allocation(struct adreno_device *device,
                          struct pipe_screen *screen,
                          const struct adreno_layout *layout,
-                         D3DKMT_HANDLE allocation, HANDLE owner)
+                         D3DKMT_HANDLE allocation, HANDLE runtime_resource)
 {
    struct adreno_surface *surface = CALLOC_STRUCT(adreno_surface);
    D3DDDICB_LOCK lock = { .hAllocation = allocation, .Flags.IgnoreSync = 1 };
@@ -314,7 +314,7 @@ adreno_import_allocation(struct adreno_device *device,
       return NULL;
    }
    surface->allocation = allocation;
-   surface->owner = owner;
+   surface->runtime_resource = runtime_resource;
 
    simple_mtx_lock(&device->lock);
    surface->next = device->surfaces;
@@ -575,7 +575,6 @@ d3d10_open_resource(struct pipe_screen *screen,
    uint32_t size, stride;
    bool own;
 
-   (void)runtime_resource;
    *allocation = 0;
    if (!adreno_read_allocation(open_resource, &desc, &size, &stride, &own) ||
        !adreno_get_layout(screen, templ, desc.Format, &layout))
@@ -589,7 +588,7 @@ d3d10_open_resource(struct pipe_screen *screen,
 
    *allocation = open_resource->pOpenAllocationInfo->hAllocation;
    return adreno_import_allocation(screen->winsys_priv, screen, &layout,
-                                   *allocation, NULL);
+                                   *allocation, runtime_resource);
 }
 
 static struct adreno_surface **
@@ -650,7 +649,6 @@ d3d10_destroy_resource(struct pipe_context *pipe,
    /* Another allocation may get the memory next. */
    d3d10_finish_present(pipe);
    adreno_unlock(device, surface->allocation);
-   if (surface->owner)
-      adreno_deallocate(device, surface->owner);
+   adreno_deallocate(device, surface->runtime_resource);
    FREE(surface);
 }

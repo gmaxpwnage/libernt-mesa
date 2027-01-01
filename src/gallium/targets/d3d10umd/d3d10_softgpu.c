@@ -716,8 +716,7 @@ softgpu_needs_user_memory(DXGI_FORMAT format, const struct pipe_resource *templ)
 static void
 softgpu_release_user_allocation(struct softgpu_d3d_winsys *ws,
                                 D3DKMT_HANDLE allocation,
-                                HANDLE runtime_resource,
-                                bool owner)
+                                HANDLE runtime_resource)
 {
    if (allocation && ws->callbacks.pfnUnlockCb) {
       D3DDDICB_UNLOCK unlock_args;
@@ -726,7 +725,7 @@ softgpu_release_user_allocation(struct softgpu_d3d_winsys *ws,
       unlock_args.phAllocations = &allocation;
       (void)ws->callbacks.pfnUnlockCb(ws->runtime_device, &unlock_args);
    }
-   if (owner && runtime_resource && ws->callbacks.pfnDeallocateCb) {
+   if (runtime_resource && ws->callbacks.pfnDeallocateCb) {
       D3DDDICB_DEALLOCATE dealloc_args;
       memset(&dealloc_args, 0, sizeof(dealloc_args));
       dealloc_args.hResource = runtime_resource;
@@ -771,7 +770,7 @@ softgpu_wrap_user_allocation(struct softgpu_d3d_winsys *ws,
          pipe_resource_reference(&resource, NULL);
    }
    if (!resource) {
-      softgpu_release_user_allocation(ws, allocation, NULL, false);
+      softgpu_release_user_allocation(ws, allocation, NULL);
       FREE(entry);
       return NULL;
    }
@@ -892,7 +891,7 @@ softgpu_create_user_resource(struct softgpu_d3d_winsys *ws,
    resource = softgpu_wrap_user_allocation(ws, screen, &layout, &chroma, chroma_offset, alloc_info.hAllocation,
                                            runtime_resource, size, true);
    if (!resource) {
-      softgpu_release_user_allocation(ws, 0, runtime_resource, true);
+      softgpu_release_user_allocation(ws, 0, runtime_resource);
       return NULL;
    }
    *allocation_out = alloc_info.hAllocation;
@@ -1122,7 +1121,7 @@ d3d10_open_resource(struct pipe_screen *screen,
           size > byte_size)
          return NULL;
       resource = softgpu_wrap_user_allocation(ws, screen, &layout, &chroma, chroma_offset, allocation,
-                                              NULL, size, false);
+                                              runtime_resource, size, false);
       if (resource && allocation_out)
          *allocation_out = allocation;
       return resource;
@@ -1321,6 +1320,6 @@ d3d10_destroy_resource(struct pipe_context *pipe,
          (void)pipe->screen->fence_finish(pipe->screen, NULL, fence, OS_TIMEOUT_INFINITE);
       pipe->screen->fence_reference(pipe->screen, &fence, NULL);
    }
-   softgpu_release_user_allocation(ws, entry->allocation, entry->runtime_resource, entry->owner);
+   softgpu_release_user_allocation(ws, entry->allocation, entry->runtime_resource);
    FREE(entry);
 }
