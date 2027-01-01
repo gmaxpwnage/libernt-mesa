@@ -102,6 +102,43 @@ freedreno_libernt_import(struct pipe_screen *screen,
    return resource;
 }
 
+bool
+freedreno_libernt_import_images(struct pipe_screen *screen, void *memory,
+                                uint32_t size,
+                                const struct freedreno_libernt_image *images,
+                                unsigned count,
+                                struct pipe_resource **resources)
+{
+   const uint32_t handle = freedreno_libernt_import_memory(memory, size, 0);
+   unsigned done = 0;
+
+   if (!handle)
+      return false;
+   struct fd_bo *bo = fd_bo_from_handle(fd_screen(screen)->dev, handle, align(size, 4096));
+   if (!bo)
+      return false;
+   for (; done < count; done++) {
+      struct winsys_handle whandle = {
+         .type = WINSYS_HANDLE_TYPE_KMS,
+         .handle = (HANDLE)(uintptr_t)handle,
+         .offset = images[done].offset,
+         .stride = images[done].stride,
+         .modifier = images[done].compressed ? DRM_FORMAT_MOD_QCOM_COMPRESSED :
+                                               DRM_FORMAT_MOD_LINEAR,
+      };
+
+      resources[done] = screen->resource_from_handle(screen, &images[done].templ, &whandle, 0);
+      if (!resources[done])
+         break;
+   }
+   fd_bo_del(bo);
+   if (done == count)
+      return true;
+   while (done)
+      pipe_resource_reference(&resources[--done], NULL);
+   return false;
+}
+
 void
 freedreno_libernt_attach_stencil(struct pipe_resource *depth,
                                  struct pipe_resource *stencil)

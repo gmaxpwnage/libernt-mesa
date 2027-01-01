@@ -56,6 +56,10 @@ ok_ubwc_format(struct pipe_screen *pscreen, enum pipe_format pfmt, unsigned nr_s
    case PIPE_FORMAT_NV12:
       return true;
 
+   /* Only the first plane of NV12 has this format.  Without UBWC it is R8. */
+   case PIPE_FORMAT_Y8_UNORM:
+      return true;
+
    default:
       break;
    }

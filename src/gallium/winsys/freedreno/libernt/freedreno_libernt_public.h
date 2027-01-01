@@ -10,9 +10,10 @@
 #include <stdint.h>
 #include <windows.h>
 
+#include "pipe/p_state.h"
+
 struct pipe_screen;
 struct pipe_context;
-struct pipe_resource;
 
 /* Whether there is a GPU that works */
 bool freedreno_libernt_open(void);
@@ -30,6 +31,24 @@ struct pipe_resource *freedreno_libernt_import(struct pipe_screen *screen,
                                                uint32_t stride,
                                                void (*release)(void *owner),
                                                void *owner);
+
+struct freedreno_libernt_image
+{
+   struct pipe_resource templ;
+   uint32_t offset;
+   uint32_t stride;
+   /* With UBWC, whose header is at the offset */
+   bool compressed;
+};
+
+/* Several images of one piece of memory, which has to stay like above.  They
+ * can overlap, but nothing orders the accesses to different ones.
+ */
+bool freedreno_libernt_import_images(struct pipe_screen *screen,
+                                     void *memory, uint32_t size,
+                                     const struct freedreno_libernt_image *images,
+                                     unsigned count,
+                                     struct pipe_resource **resources);
 
 /* Freedreno keeps 32-bit depth and stencil apart: this makes one resource of
  * both and takes the reference to the stencil.

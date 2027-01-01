@@ -189,6 +189,12 @@ can_do_blit(const struct fd_dev_info *dev_info, const struct pipe_blit_info *inf
    fail_if(!ok_format(dev_info, info->src.format, true));
    fail_if(!ok_format(dev_info, info->dst.format, true));
 
+   /* The 2D engine does not read the luma plane of NV12 with UBWC (turnip
+    * also draws instead).
+    */
+   fail_if(info->src.format == PIPE_FORMAT_Y8_UNORM &&
+           is_ubwc(info->src.resource, info->src.level));
+
    /* using the 2d path seems to canonicalize NaNs when the source format
     * is a 16-bit floating point format, likely because it implicitly
     * converts to 32 bits.
