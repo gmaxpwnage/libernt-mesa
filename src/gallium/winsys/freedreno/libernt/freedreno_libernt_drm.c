@@ -194,16 +194,18 @@ bo_info(struct drm_msm_gem_info *req)
    return ret;
 }
 
-static int
-wait_fence(uint32_t fence, const struct drm_msm_timespec *timeout)
+static uint32_t
+milliseconds_left(const struct drm_msm_timespec *timeout)
 {
    int64_t left = timeout ? timeout->tv_sec * 1000000000ll + timeout->tv_nsec - os_time_get_nano() : 0;
-   QCOM_ADRENO_WAIT wait = {
-      .Fence = fence,
-      .Milliseconds = left <= 0 ? 0 : MIN2(DIV_ROUND_UP(left, 1000000), INT32_MAX),
-   };
 
-   switch (request(IOCTL_QCOM_ADRENO_WAIT, &wait, sizeof(wait), NULL, 0)) {
+   return left <= 0 ? 0 : MIN2(DIV_ROUND_UP(left, 1000000), INT32_MAX);
+}
+
+static int
+wait_request(DWORD code, void *wait, DWORD size)
+{
+   switch (request(code, wait, size, NULL, 0)) {
    case ERROR_SUCCESS:
       return 0;
    case ERROR_SEM_TIMEOUT:
@@ -215,9 +217,29 @@ wait_fence(uint32_t fence, const struct drm_msm_timespec *timeout)
 }
 
 static int
+wait_fence(uint32_t fence, const struct drm_msm_timespec *timeout)
+{
+   QCOM_ADRENO_WAIT wait = { .Fence = fence, .Milliseconds = milliseconds_left(timeout) };
+
+   return wait_request(IOCTL_QCOM_ADRENO_WAIT, &wait, sizeof(wait));
+}
+
+/* Other programs' work on the same memory. */
+static int
+wait_shared(uint32_t handle, const struct drm_msm_timespec *timeout)
+{
+   QCOM_ADRENO_BO_WAIT wait = { .Handle = handle, .Milliseconds = milliseconds_left(timeout) };
+
+   return wait_request(IOCTL_QCOM_ADRENO_BO_WAIT, &wait, sizeof(wait));
+}
+
+static int
 bo_cpu_prep(const struct drm_msm_gem_cpu_prep *req)
 {
+   const struct drm_msm_timespec *timeout = req->op & MSM_PREP_NOSYNC ? NULL : &req->timeout;
    uint32_t fences[2] = { 0 };
+   bool shared = false;
+   int ret = 0;
 
    simple_mtx_lock(&lock);
    struct libernt_bo *bo = find_bo(req->handle);
@@ -225,20 +247,19 @@ bo_cpu_prep(const struct drm_msm_gem_cpu_prep *req)
       fences[0] = bo->write_fence;
       if (req->op & MSM_PREP_WRITE)
          fences[1] = bo->read_fence;
+      shared = bo->shared;
    }
    simple_mtx_unlock(&lock);
    if (!bo)
       return -ENOENT;
 
-   for (unsigned i = 0; i < ARRAY_SIZE(fences); i++) {
-      if (!fences[i])
-         continue;
-      bool poll = req->op & MSM_PREP_NOSYNC;
-      int ret = wait_fence(fences[i], poll ? NULL : &req->timeout);
-      if (ret)
-         return poll && ret == -ETIMEDOUT ? -EBUSY : ret;
+   for (unsigned i = 0; i < ARRAY_SIZE(fences) && !ret; i++) {
+      if (fences[i])
+         ret = wait_fence(fences[i], timeout);
    }
-   return 0;
+   if (shared && !ret)
+      ret = wait_shared(req->handle, timeout);
+   return !timeout && ret == -ETIMEDOUT ? -EBUSY : ret;
 }
 
 static int
