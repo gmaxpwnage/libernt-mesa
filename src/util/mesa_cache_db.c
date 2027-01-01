@@ -9,14 +9,20 @@
 
 #include "detect_os.h"
 
-#if DETECT_OS_WINDOWS == 0
-
 #include <fcntl.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if DETECT_OS_WINDOWS
+#include <windows.h>
+#include <io.h>
+#include <sys/stat.h>
+#else
 #include <sys/file.h>
 #include <unistd.h>
+#endif
 
 #include "crc32.h"
 #include "disk_cache.h"
@@ -27,6 +33,7 @@
 #include "ralloc.h"
 #include "u_debug.h"
 #include "u_qsort.h"
+#include "u_string.h"
 
 #define MESA_CACHE_DB_VERSION          1
 #define MESA_CACHE_DB_MAGIC            "MESA_DB"
@@ -87,7 +94,11 @@ static inline bool mesa_db_write_data(FILE *file, const void *data, size_t size)
 
 static inline bool mesa_db_truncate(FILE *file, long pos)
 {
+#if DETECT_OS_WINDOWS
+   return !_chsize(_fileno(file), pos);
+#else
    return !ftruncate(fileno(file), pos);
+#endif
 }
 
 static bool
@@ -96,6 +107,24 @@ mesa_db_reopen_file(struct mesa_cache_db_file *db_file);
 static void
 mesa_db_close_file(struct mesa_cache_db_file *db_file);
 
+#if DETECT_OS_WINDOWS
+#define LOCK_EX LOCKFILE_EXCLUSIVE_LOCK
+#define LOCK_UN 0
+
+/* Windows keeps others from the locked bytes themselves, and compaction opens
+ * the files a second time, so lock a byte that lies behind all data.
+ */
+static int
+mesa_db_flock(FILE *file, int op)
+{
+   HANDLE handle = (HANDLE)_get_osfhandle(_fileno(file));
+   OVERLAPPED range = { .OffsetHigh = 0x40000000 };
+   BOOL done = op == LOCK_UN ? UnlockFileEx(handle, 0, 1, 0, &range)
+                             : LockFileEx(handle, op, 0, 1, 0, &range);
+
+   return done ? 0 : -1;
+}
+#else
 static int
 mesa_db_flock(FILE *file, int op)
 {
@@ -107,6 +136,7 @@ mesa_db_flock(FILE *file, int op)
 
    return ret;
 }
+#endif
 
 static bool
 mesa_db_lock(struct mesa_cache_db *db)
@@ -412,6 +442,43 @@ mesa_db_reload(struct mesa_cache_db *db)
    return mesa_db_load(db, true);
 }
 
+#if DETECT_OS_WINDOWS
+static bool
+mesa_db_wide_path(const char *path, WCHAR wide[MAX_PATH])
+{
+   return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, MAX_PATH) != 0;
+}
+
+static void
+mesa_db_unlink(const char *path)
+{
+   WCHAR wide[MAX_PATH];
+
+   if (mesa_db_wide_path(path, wide))
+      DeleteFileW(wide);
+}
+
+static FILE *
+mesa_db_fopen(const char *path)
+{
+   WCHAR wide[MAX_PATH];
+
+   if (!mesa_db_wide_path(path, wide))
+      return NULL;
+
+   int fd = _wopen(wide, _O_CREAT | _O_NOINHERIT | _O_RDWR | _O_BINARY, _S_IREAD | _S_IWRITE);
+   if (fd < 0)
+      return NULL;
+
+   FILE *f = _fdopen(fd, "r+b");
+   if (!f)
+      _close(fd);
+
+   return f;
+}
+#else
+#define mesa_db_unlink(path) unlink(path)
+
 static FILE *
 mesa_db_fopen(const char *path)
 {
@@ -428,6 +495,7 @@ mesa_db_fopen(const char *path)
 
    return f;
 }
+#endif
 
 static bool
 mesa_db_open_file(struct mesa_cache_db_file *db_file,
@@ -485,7 +553,7 @@ mesa_db_remove_file(struct mesa_cache_db_file *db_file,
    if (asprintf(&db_file->path, "%s/%s", cache_path, filename) == -1)
       return false;
 
-   unlink(db_file->path);
+   mesa_db_unlink(db_file->path);
 
    return true;
 }
@@ -1075,5 +1143,3 @@ fail:
 
    return 0;
 }
-
-#endif /* DETECT_OS_WINDOWS */

@@ -1,5 +1,12 @@
 # SPDX-License-Identifier: MIT
 # Compiler settings for the llvm-mingw LiberNT profiles.
+# The compression comes with MESA_V3D
+set(_mesa_shader_cache_options
+    "-DENABLE_SHADER_CACHE"
+    "-DCACHE_DIR_NAME_DB=\"mesa_shader_cache_db\""
+    "-DMESA_SHADER_CACHE_MAX_SIZE=\"256M\""
+)
+
 list(APPEND MESA_C_OPTIONS
     "-D_FILE_OFFSET_BITS=64"
     "-Wall"
@@ -105,6 +112,9 @@ if(MESA_V3D)
     )
 endif()
 list(APPEND MESA_C_OPTIONS "-D__LIBERNT__")
+if(MESA_FREEDRENO AND MESA_V3D)
+    list(APPEND MESA_C_OPTIONS ${_mesa_shader_cache_options})
+endif()
 if(NOT MESA_LLVMPIPE)
     list(APPEND MESA_C_OPTIONS
         "-DHAVE_SOFTPIPE"
@@ -249,6 +259,9 @@ if(MESA_V3D)
     )
 endif()
 list(APPEND MESA_CXX_OPTIONS "-D__LIBERNT__")
+if(MESA_FREEDRENO AND MESA_V3D)
+    list(APPEND MESA_CXX_OPTIONS ${_mesa_shader_cache_options})
+endif()
 if(NOT MESA_LLVMPIPE)
     list(APPEND MESA_CXX_OPTIONS
         "-DHAVE_SOFTPIPE"

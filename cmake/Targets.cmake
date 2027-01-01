@@ -2465,3 +2465,7 @@ if(MESA_LLVMPIPE)
         )
     endif()
 endif()
+
+# The software renderer does not keep its code on disk
+set_source_files_properties("${PROJECT_SOURCE_DIR}/src/gallium/drivers/llvmpipe/lp_screen.c"
+    PROPERTIES COMPILE_OPTIONS "-UENABLE_SHADER_CACHE")

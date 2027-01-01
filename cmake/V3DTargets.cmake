@@ -32,7 +32,9 @@ function(mesa_v3d_target_defaults target)
     target_compile_options(${target} PRIVATE
         "$<$<COMPILE_LANGUAGE:C>:-fvisibility=hidden>"
         "$<$<COMPILE_LANGUAGE:C>:-DXXH_FORCE_ALIGN_CHECK=0>"
-        "$<$<COMPILE_LANGUAGE:C>:-DXXH_FORCE_MEMORY_ACCESS=0>")
+        "$<$<COMPILE_LANGUAGE:C>:-DXXH_FORCE_MEMORY_ACCESS=0>"
+        # Its key needs a build ID, which a Windows module does not have
+        "-UENABLE_SHADER_CACHE")
 endfunction()
 
 set(_mesa_v3d_version_sources

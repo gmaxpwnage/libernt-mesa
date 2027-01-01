@@ -23,18 +23,22 @@
 
 #ifdef ENABLE_SHADER_CACHE
 
+#include "util/detect_os.h"
+
 #include <ctype.h>
-#include <ftw.h>
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
+#if !DETECT_OS_WINDOWS
+#include <ftw.h>
 #include <sys/file.h>
+#include <sys/mman.h>
+#include <dirent.h>
+#endif
 #include <sys/types.h>
 #include <sys/stat.h>
-#include <sys/mman.h>
 #include <fcntl.h>
 #include <errno.h>
-#include <dirent.h>
 #include <inttypes.h>
 
 #include "util/compress.h"
@@ -223,7 +227,9 @@ disk_cache_create(const char *gpu_name, const char *driver_id,
    uint64_t max_size = 0;
    const char *max_size_str;
 
-   if (debug_get_bool_option("MESA_DISK_CACHE_SINGLE_FILE", false)) {
+   if (DETECT_OS_WINDOWS) {
+      cache_type = DISK_CACHE_DATABASE;
+   } else if (debug_get_bool_option("MESA_DISK_CACHE_SINGLE_FILE", false)) {
       cache_type = DISK_CACHE_SINGLE_FILE;
    } else if (debug_get_bool_option("MESA_DISK_CACHE_DATABASE", false)) {
       cache_type = DISK_CACHE_DATABASE;

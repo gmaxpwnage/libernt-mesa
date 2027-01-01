@@ -39,7 +39,6 @@ struct mesa_cache_db {
    bool alive;
 };
 
-#if DETECT_OS_WINDOWS == 0
 bool
 mesa_cache_db_open(struct mesa_cache_db *db, const char *cache_path);
 
@@ -75,71 +74,6 @@ mesa_cache_db_has_space(struct mesa_cache_db *db, size_t blob_size);
 
 double
 mesa_cache_db_eviction_score(struct mesa_cache_db *db);
-#else
-static inline bool
-mesa_cache_db_open(struct mesa_cache_db *db, const char *cache_path)
-{
-   return false;
-}
-
-static inline void
-mesa_cache_db_close(struct mesa_cache_db *db)
-{
-}
-
-static inline void
-mesa_cache_db_set_size_limit(struct mesa_cache_db *db,
-                             uint64_t max_cache_size)
-{
-}
-
-static inline unsigned int
-mesa_cache_db_file_entry_size(void)
-{
-   return 0;
-}
-
-static inline void *
-mesa_cache_db_read_entry(struct mesa_cache_db *db,
-                         const uint8_t *cache_key_160bit,
-                         size_t *size)
-{
-   return NULL;
-}
-
-static inline bool
-mesa_cache_db_entry_write(struct mesa_cache_db *db,
-                          const uint8_t *cache_key_160bit,
-                          const void *blob, size_t blob_size)
-{
-   return false;
-}
-
-static inline bool
-mesa_cache_db_entry_remove(struct mesa_cache_db *db,
-                           const uint8_t *cache_key_160bit)
-{
-   return false;
-}
-
-static inline bool
-mesa_db_wipe_path(const char *cache_path)
-{
-   return false;
-}
-
-static inline bool
-mesa_cache_db_has_space(struct mesa_cache_db *db, size_t blob_size)
-{
-   return false;
-}
-
-static inline double
-mesa_cache_db_eviction_score(struct mesa_cache_db *db)
-{
-   return 0;
-}
-#endif /* DETECT_OS_WINDOWS */
 
 #ifdef __cplusplus
 }

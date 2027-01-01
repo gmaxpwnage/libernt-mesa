@@ -74,6 +74,12 @@ disk_cache_get_function_identifier(void *ptr, blake3_hasher *ctx)
    if (ret)
       _mesa_blake3_update(ctx, &time, sizeof(time));
    CloseHandle(mod_as_file);
+
+   /* An installation may give all its files the same time. */
+   const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)mod;
+   const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)((const char *)mod + dos->e_lfanew);
+   _mesa_blake3_update(ctx, &nt->FileHeader, sizeof(nt->FileHeader));
+   _mesa_blake3_update(ctx, &nt->OptionalHeader.CheckSum, sizeof(nt->OptionalHeader.CheckSum));
    return ret;
 }
 
@@ -81,8 +87,144 @@ disk_cache_get_function_identifier(void *ptr, blake3_hasher *ctx)
 
 #ifdef ENABLE_SHADER_CACHE
 
+#include "util/blob.h"
+#include "util/ralloc.h"
+#include "util/u_string.h"
+
 #if DETECT_OS_WINDOWS
-/* TODO: implement disk cache support on windows */
+
+/* Only the database is supported. */
+void
+disk_cache_evict_lru_item(struct disk_cache *cache)
+{
+}
+
+void
+disk_cache_evict_item(struct disk_cache *cache, char *filename)
+{
+   free(filename);
+}
+
+void *
+disk_cache_load_item(struct disk_cache *cache, char *filename, size_t *size)
+{
+   free(filename);
+   return NULL;
+}
+
+char *
+disk_cache_get_cache_filename(struct disk_cache *cache, const cache_key key)
+{
+   return NULL;
+}
+
+void
+disk_cache_write_item_to_disk(struct disk_cache_put_job *dc_job, char *filename)
+{
+}
+
+void
+disk_cache_touch_cache_user_marker(char *path)
+{
+}
+
+void
+disk_cache_delete_old_cache(void)
+{
+}
+
+static WCHAR *
+wide_path(void *mem_ctx, const char *path)
+{
+   int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+   WCHAR *wide = length ? ralloc_array(mem_ctx, WCHAR, length) : NULL;
+
+   if (wide)
+      MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, length);
+   return wide;
+}
+
+/* The folder for data of this user that stays on this computer */
+static char *
+local_data_path(void *mem_ctx)
+{
+   DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", NULL, 0);
+   WCHAR *wide = length ? ralloc_array(mem_ctx, WCHAR, length) : NULL;
+
+   if (!wide || GetEnvironmentVariableW(L"LOCALAPPDATA", wide, length) != length - 1)
+      return NULL;
+
+   int size = WideCharToMultiByte(CP_UTF8, 0, wide, -1, NULL, 0, NULL, NULL);
+   char *path = size ? ralloc_size(mem_ctx, size) : NULL;
+   if (path)
+      WideCharToMultiByte(CP_UTF8, 0, wide, -1, path, size, NULL, NULL);
+   return path;
+}
+
+const char *
+disk_cache_generate_cache_dir(void *mem_ctx, const char *gpu_name,
+                              const char *driver_id,
+                              const char *cache_dir_name_custom,
+                              enum disk_cache_type cache_type,
+                              bool mkdir)
+{
+   const char *parts[] = { "Mesa", cache_dir_name_custom ? cache_dir_name_custom : CACHE_DIR_NAME_DB };
+   const char *path = os_get_option_secure("MESA_SHADER_CACHE_DIR");
+
+   if (cache_type != DISK_CACHE_DATABASE)
+      return NULL;
+   if (!path)
+      path = local_data_path(mem_ctx);
+
+   for (unsigned i = 0; path && i < ARRAY_SIZE(parts); i++) {
+      path = ralloc_asprintf(mem_ctx, "%s/%s", path, parts[i]);
+      WCHAR *wide = path ? wide_path(mem_ctx, path) : NULL;
+      if (!wide)
+         return NULL;
+      if (mkdir && !CreateDirectoryW(wide, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
+         return NULL;
+   }
+   return path;
+}
+
+bool
+disk_cache_mmap_cache_index(void *mem_ctx, struct disk_cache *cache)
+{
+   const size_t size = sizeof(*cache->size) + CACHE_INDEX_MAX_KEYS * CACHE_KEY_SIZE;
+   char *path = ralloc_asprintf(mem_ctx, "%s/index", cache->path);
+   WCHAR *wide = path ? wide_path(mem_ctx, path) : NULL;
+
+   if (!wide)
+      return false;
+
+   HANDLE file = CreateFileW(wide, GENERIC_READ | GENERIC_WRITE,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                             NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+   if (file == INVALID_HANDLE_VALUE)
+      return false;
+
+   /* This makes the file as large as the mapping. */
+   HANDLE mapping = CreateFileMappingW(file, NULL, PAGE_READWRITE, 0, size, NULL);
+   CloseHandle(file);
+   if (!mapping)
+      return false;
+
+   cache->index_mmap = MapViewOfFile(mapping, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, size);
+   CloseHandle(mapping);
+   if (!cache->index_mmap)
+      return false;
+
+   cache->index_mmap_size = size;
+   cache->size = (p_atomic_uint64_t *)cache->index_mmap;
+   cache->stored_keys = cache->index_mmap + sizeof(uint64_t);
+   return true;
+}
+
+void
+disk_cache_destroy_mmap(struct disk_cache *cache)
+{
+   UnmapViewOfFile(cache->index_mmap);
+}
 
 #else
 
@@ -547,6 +689,8 @@ disk_cache_evict_item(struct disk_cache *cache, char *filename)
       p_atomic_add(&cache->size->value, - (uint64_t)sb.st_blocks * 512);
 }
 
+#endif /* !DETECT_OS_WINDOWS */
+
 static void *
 parse_and_validate_cache_item(struct disk_cache *cache, void *cache_item,
                               size_t cache_item_size, size_t *size)
@@ -629,6 +773,8 @@ parse_and_validate_cache_item(struct disk_cache *cache, void *cache_item,
    return NULL;
 }
 
+#if !DETECT_OS_WINDOWS
+
 void *
 disk_cache_load_item(struct disk_cache *cache, char *filename, size_t *size)
 {
@@ -691,6 +837,8 @@ disk_cache_get_cache_filename(struct disk_cache *cache, const cache_key key)
 
    return filename;
 }
+
+#endif /* !DETECT_OS_WINDOWS */
 
 static bool
 create_cache_item_header_and_blob(struct disk_cache_put_job *dc_job,
@@ -767,6 +915,8 @@ create_cache_item_header_and_blob(struct disk_cache_put_job *dc_job,
 
    return false;
 }
+
+#if !DETECT_OS_WINDOWS
 
 void
 disk_cache_write_item_to_disk(struct disk_cache_put_job *dc_job,
@@ -999,6 +1149,8 @@ disk_cache_generate_cache_dir(void *mem_ctx, const char *gpu_name,
    return path;
 }
 
+#endif /* !DETECT_OS_WINDOWS */
+
 bool
 disk_cache_enabled()
 {
@@ -1078,6 +1230,8 @@ disk_cache_load_cache_index_foz(void *mem_ctx, struct disk_cache *cache)
    return foz_prepare(&cache->foz_db, cache->path);
 }
 
+
+#if !DETECT_OS_WINDOWS
 
 void
 disk_cache_touch_cache_user_marker(char *path)
@@ -1183,6 +1337,8 @@ disk_cache_destroy_mmap(struct disk_cache *cache)
    munmap(cache->index_mmap, cache->index_mmap_size);
 }
 
+#endif /* !DETECT_OS_WINDOWS */
+
 void *
 disk_cache_db_load_item(struct disk_cache *cache, const cache_key key,
                         size_t *size)
@@ -1222,6 +1378,8 @@ disk_cache_db_load_cache_index(void *mem_ctx, struct disk_cache *cache)
 {
    return mesa_cache_db_multipart_open(&cache->cache_db, cache->path);
 }
+
+#if !DETECT_OS_WINDOWS
 
 static void
 delete_dir(const char* path)
@@ -1285,6 +1443,6 @@ disk_cache_delete_old_cache(void)
 finish:
    ralloc_free(ctx);
 }
-#endif
+#endif /* !DETECT_OS_WINDOWS */
 
 #endif /* ENABLE_SHADER_CACHE */
