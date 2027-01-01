@@ -490,6 +490,7 @@ if with_tests
     'tests/string_buffer_test.cpp',
     'tests/timespec_test.cpp',
     'tests/u_atomic_test.cpp',
+    'tests/u_barrier_test.cpp',
     'tests/u_shader_variant_cache_test.cpp',
     'tests/u_call_once_test.cpp',
     'tests/u_debug_stack_test.cpp',
